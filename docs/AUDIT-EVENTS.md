@@ -1,0 +1,39 @@
+# Audit events
+
+Every event is appended to a hash chain (`HMAC(prevHash, canonical(record))`). `GET /audit/verify`
+recomputes it and reports the first broken sequence number. Details never contain secrets, keys,
+passwords or item contents.
+
+| Action | When | Detail |
+|---|---|---|
+| `setup.completed` | first owner created | |
+| `auth.login` | login success or failure | `reason: "mfa"` when the second factor failed |
+| `auth.logout` | sign out | |
+| `auth.step_up` | password re-entered for a sensitive action | |
+| `auth.password_change` | master password changed (all sessions revoked) | |
+| `auth.recover` | recovery with the Recovery Key | |
+| `auth.register.open` / `auth.register.invite` / `auth.register.activate` | account created through open registration, an invitation, or activation of an admin-created account | |
+| `auth.mfa_enable` / `auth.mfa_disable` | two-step verification turned on or off | |
+| `settings.registration.update` | allowed registration methods changed | new list |
+| `member.create` / `member.invite` | admin-created account / invitation issued | |
+| `vault.create` | vault created | |
+| `vault.rotate_key` | vault key replaced | `keyVersion` |
+| `item.create` / `item.update` / `item.delete` | item written | |
+| `folder.create` / `folder.update` / `folder.delete` | folder written | |
+| `sharing.create` | vault shared | `target`, `permissions`, `expiresAt` |
+| `sharing.revoke` | member removed | `target` |
+| `sharing.pending` | share stored for a user without an account | |
+| `transfer.export_encrypted` / `transfer.export_plaintext` / `transfer.import` | client-reported import or export | `count` |
+| `audit.export` | audit log downloaded | |
+| `audit.retention_update` / `audit.purge` | retention changed / old events removed | `days` / `removed` |
+| `permission.assign` / `permission.revoke` | grant created or removed | `permission`, `effect`, `scopeType` |
+| `auth.passkey_add` / `auth.passkey_remove` | passkey registered or removed | |
+| `auth.login` with `detail.method = passkey` | passkey-only sign-in | |
+| `escrow.enable` / `escrow.disable` | organization escrow turned on / off (disabling deletes all copies) | |
+| `escrow.enroll` / `escrow.withdraw` | a member joined or left escrow | |
+| `escrow.envelope_read` | an administrator downloaded a member's sealed copy | `resource` = member |
+| `escrow.recovery_issue` | an administrator issued a new Recovery Key for a member | `resource` = member |
+| `attachment.upload` / `attachment.download` / `attachment.delete` | encrypted file stored, read or removed | `size` on upload |
+
+Reading the log needs `audit.read`, exporting it needs `audit.export`. Organization owners hold both.
+Retention and signed webhook forwarding are described in [API.md](API.md#attachments-notifications-passkeys-retention).

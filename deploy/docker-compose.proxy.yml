@@ -1,0 +1,30 @@
+# Proxy stack: Caddy with automatic HTTPS. Part 3 of 3 (db, app, proxy), same host.
+# Only this stack publishes ports. PM_DOMAIN must resolve to this host (use a LAN name + internal CA for local use).
+name: pm-proxy
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PM_DOMAIN: ${PM_DOMAIN:?e.g. vault.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [pm-net]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  pm-net:
+    external: true
+    name: ${PM_NETWORK:-pm-net}

@@ -1,0 +1,232 @@
+import { decodePayload, open, seal, unwrap, wrap, type Payload } from "./aead";
+import { openSealed, sealToPublicKey } from "./asymmetric";
+import { fromB64u, fromUtf8, randomBytes, toB64u, utf8 } from "./encoding";
+
+/** Everything here runs on the client. The server only ever sees the returned ciphertext strings. */
+
+const vaultKeyCtx = (vaultId: string, keyVersion: number) => ({ resourceType: "vault-key", resourceId: vaultId, revision: keyVersion });
+const kid = (keyVersion: number) => `vk:${keyVersion}`;
+const json = (v: unknown) => utf8(JSON.stringify(v));
+const parse = <T>(b: Uint8Array): T => JSON.parse(fromUtf8(b)) as T;
+
+export interface VaultMeta {
+  name: string;
+}
+
+export interface CreatedVault {
+  vaultKey: Uint8Array;
+  /** POST /vaults body. */
+  request: { id: string; metaCt: string; envelope: string };
+}
+
+export async function createVault(id: string, ownerPublicKey: Uint8Array, meta: VaultMeta): Promise<CreatedVault> {
+  const vaultKey = randomBytes(32);
+  return {
+    vaultKey,
+    request: {
+      id,
+      metaCt: await wrap(vaultKey, json(meta), kid(1), { resourceType: "vault-meta", resourceId: id, revision: 1 }),
+      envelope: await sealToPublicKey(ownerPublicKey, vaultKey, vaultKeyCtx(id, 1)),
+    },
+  };
+}
+
+export interface ServerVault {
+  id: string;
+  metaCt: string;
+  envelopes: { keyVersion: number; envelope: string }[];
+}
+
+export interface OpenedVault {
+  id: string;
+  meta: VaultMeta;
+  /** keyVersion -> vault key. Several exist after a rotation. */
+  keys: Map<number, Uint8Array>;
+}
+
+export async function openVault(privateKey: Uint8Array, publicKey: Uint8Array, v: ServerVault): Promise<OpenedVault> {
+  const keys = new Map<number, Uint8Array>();
+  for (const e of v.envelopes) {
+    keys.set(e.keyVersion, await openSealed(privateKey, publicKey, e.envelope, vaultKeyCtx(v.id, e.keyVersion)));
+  }
+  const first = v.envelopes[0];
+  if (!first) throw new Error("no key envelope for this vault");
+  const meta = parse<VaultMeta>(await unwrap(keys.get(first.keyVersion)!, v.metaCt, { resourceType: "vault-meta", resourceId: v.id, revision: first.keyVersion }));
+  return { id: v.id, meta, keys };
+}
+
+export interface ItemCrypto {
+  wrappedDek: string;
+  payloadCt: string;
+  keyVersion: number;
+}
+
+/**
+ * Each revision gets a fresh random DEK wrapped by the vault key. The revision number is
+ * bound into both ciphertexts, so an old version cannot be replayed as a newer one.
+ */
+export async function encryptItem(
+  vaultKey: Uint8Array,
+  keyVersion: number,
+  itemId: string,
+  revision: number,
+  data: unknown,
+): Promise<ItemCrypto> {
+  const dek = randomBytes(32);
+  return {
+    keyVersion,
+    wrappedDek: await wrap(vaultKey, dek, kid(keyVersion), { resourceType: "item-dek", resourceId: itemId, revision }),
+    payloadCt: await wrap(dek, json(data), "dek", { resourceType: "item", resourceId: itemId, revision }),
+  };
+}
+
+export async function decryptItem<T>(
+  keys: Map<number, Uint8Array>,
+  item: { id: string; revision: number; keyVersion: number; wrappedDek: string; payloadCt: string },
+): Promise<T> {
+  const vk = keys.get(item.keyVersion);
+  if (!vk) throw new Error("missing vault key version");
+  const dek = await unwrap(vk, item.wrappedDek, { resourceType: "item-dek", resourceId: item.id, revision: item.revision });
+  return parse<T>(await unwrap(dek, item.payloadCt, { resourceType: "item", resourceId: item.id, revision: item.revision }));
+}
+
+export const encryptFolderName = (vaultKey: Uint8Array, keyVersion: number, folderId: string, revision: number, name: string) =>
+  wrap(vaultKey, utf8(name), kid(keyVersion), { resourceType: "folder-name", resourceId: folderId, revision });
+
+/** The key version is recorded in the payload header (kid "vk:N"), so folders need no extra column. */
+export async function decryptFolderName(
+  keys: Map<number, Uint8Array>,
+  f: { id: string; revision: number },
+  nameCt: string,
+): Promise<string> {
+  const keyVersion = Number(decodePayload(nameCt).kid.split(":")[1]);
+  const vk = keys.get(keyVersion);
+  if (!vk) throw new Error("missing vault key version");
+  return fromUtf8(await unwrap(vk, nameCt, { resourceType: "folder-name", resourceId: f.id, revision: f.revision }));
+}
+
+/** Seals the vault key to another member's public key (share). The envelope is bound to the vault id and key version. */
+export const sealVaultKeyFor = (vaultId: string, keyVersion: number, vaultKey: Uint8Array, recipientPublicKey: Uint8Array) =>
+  sealToPublicKey(recipientPublicKey, vaultKey, vaultKeyCtx(vaultId, keyVersion));
+
+export interface RotationInput {
+  vaultId: string;
+  meta: VaultMeta;
+  /** All vault keys the client currently holds (keyVersion -> key). */
+  keys: Map<number, Uint8Array>;
+  items: { id: string; revision: number; keyVersion: number; wrappedDek: string }[];
+  folders: { id: string; revision: number; nameCt: string }[];
+  attachments?: { id: string; keyVersion: number; wrappedKey: string }[];
+  /** Remaining members, including the caller. */
+  members: { userId: string; publicKey: Uint8Array }[];
+  newKeyVersion: number;
+}
+
+/**
+ * Builds the POST /vaults/:id/rotate body: a fresh vault key, every item key and folder name re-wrapped under
+ * it, and one envelope per remaining member. Item payloads are untouched (they are encrypted by the item key).
+ */
+export async function rotateVaultKey(input: RotationInput): Promise<{ vaultKey: Uint8Array; request: RotateRequest }> {
+  const vaultKey = randomBytes(32);
+  const v = input.newKeyVersion;
+  const items = [];
+  for (const i of input.items) {
+    const old = input.keys.get(i.keyVersion);
+    if (!old) throw new Error("missing vault key version");
+    const ctx = { resourceType: "item-dek", resourceId: i.id, revision: i.revision };
+    const dek = await unwrap(old, i.wrappedDek, ctx);
+    items.push({ id: i.id, baseRevision: i.revision, wrappedDek: await wrap(vaultKey, dek, kid(v), ctx) });
+  }
+  const folders = [];
+  for (const f of input.folders) {
+    const name = await decryptFolderName(input.keys, f, f.nameCt);
+    folders.push({ id: f.id, baseRevision: f.revision, nameCt: await encryptFolderName(vaultKey, v, f.id, f.revision, name) });
+  }
+  const attachments = [];
+  for (const a of input.attachments ?? []) {
+    const old = input.keys.get(a.keyVersion);
+    if (!old) throw new Error("missing vault key version");
+    const ctx = { resourceType: "attachment-key", resourceId: a.id };
+    attachments.push({ id: a.id, wrappedKey: await wrap(vaultKey, await unwrap(old, a.wrappedKey, ctx), kid(v), ctx) });
+  }
+  const envelopes = [];
+  for (const m of input.members) {
+    envelopes.push({ userId: m.userId, envelope: await sealVaultKeyFor(input.vaultId, v, vaultKey, m.publicKey) });
+  }
+  return {
+    vaultKey,
+    request: {
+      newKeyVersion: v,
+      metaCt: await wrap(vaultKey, json(input.meta), kid(v), { resourceType: "vault-meta", resourceId: input.vaultId, revision: v }),
+      envelopes,
+      items,
+      folders,
+      attachments,
+    },
+  };
+}
+
+export interface RotateRequest {
+  newKeyVersion: number;
+  metaCt: string;
+  envelopes: { userId: string; envelope: string }[];
+  items: { id: string; baseRevision: number; wrappedDek: string }[];
+  folders: { id: string; baseRevision: number; nameCt: string }[];
+  attachments: { id: string; wrappedKey: string }[];
+}
+
+// ---- Attachments: each file has its own random key, wrapped by the vault key; the server stores only ciphertext ----
+
+export interface AttachmentMeta {
+  name: string;
+  type: string;
+  size: number;
+}
+export interface EncryptedAttachment {
+  keyVersion: number;
+  wrappedKey: string;
+  metaCt: string;
+  /** nonce (12 bytes) followed by the AES-GCM ciphertext and tag. */
+  content: Uint8Array;
+}
+const attKeyCtx = (id: string) => ({ resourceType: "attachment-key", resourceId: id });
+const attCtx = (id: string, resourceType: string) => ({ resourceType, resourceId: id });
+
+export async function encryptAttachment(vaultKey: Uint8Array, keyVersion: number, id: string, data: Uint8Array, meta: AttachmentMeta): Promise<EncryptedAttachment> {
+  const fileKey = randomBytes(32);
+  const sealed = await seal(fileKey, data, "fk", attCtx(id, "attachment"));
+  const nonce = fromB64u(sealed.nonce);
+  const ct = fromB64u(sealed.ct);
+  const content = new Uint8Array(nonce.length + ct.length);
+  content.set(nonce, 0);
+  content.set(ct, nonce.length);
+  return {
+    keyVersion,
+    wrappedKey: await wrap(vaultKey, fileKey, kid(keyVersion), attKeyCtx(id)),
+    metaCt: await wrap(fileKey, json(meta), "fk", attCtx(id, "attachment-meta")),
+    content,
+  };
+}
+
+interface AttachmentRef {
+  id: string;
+  keyVersion: number;
+  wrappedKey: string;
+  metaCt: string;
+}
+
+export async function decryptAttachmentMeta(keys: Map<number, Uint8Array>, a: AttachmentRef): Promise<AttachmentMeta> {
+  const vk = keys.get(a.keyVersion);
+  if (!vk) throw new Error("missing vault key version");
+  const fileKey = await unwrap(vk, a.wrappedKey, attKeyCtx(a.id));
+  return parse<AttachmentMeta>(await unwrap(fileKey, a.metaCt, attCtx(a.id, "attachment-meta")));
+}
+
+export async function decryptAttachmentContent(keys: Map<number, Uint8Array>, a: AttachmentRef, content: Uint8Array): Promise<Uint8Array> {
+  const vk = keys.get(a.keyVersion);
+  if (!vk) throw new Error("missing vault key version");
+  if (content.length < 12 + 16) throw new Error("decryption failed");
+  const fileKey = await unwrap(vk, a.wrappedKey, attKeyCtx(a.id));
+  const payload: Payload = { v: 1, alg: "A256GCM", kid: "fk", nonce: toB64u(content.slice(0, 12)), ct: toB64u(content.slice(12)) };
+  return open(fileKey, payload, attCtx(a.id, "attachment"));
+}

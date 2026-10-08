@@ -1,0 +1,44 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: pm, POSTGRES_PASSWORD: ci-only, POSTGRES_DB: pm_test }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pm" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://pm:ci-only@localhost:5432/pm_test
+      REDIS_URL: redis://localhost:6379/1
+      WEB_ORIGIN: http://localhost:3000
+      AUDIT_HMAC_KEY: ci-only-audit-key-0123456789abcdef0123
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @pm/api exec prisma generate
+      - run: pnpm --filter @pm/api exec prisma migrate deploy
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Install browser for end-to-end tests
+        run: pnpm --filter @pm/web exec playwright install --with-deps chromium
+      - name: End-to-end tests (real API, real web app, real browser)
+        run: pnpm --filter @pm/web e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-traces
+          path: apps/web/test-results
+          retention-days: 7
+      - run: pnpm audit --audit-level high

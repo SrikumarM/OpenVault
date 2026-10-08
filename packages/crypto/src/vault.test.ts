@@ -1,0 +1,223 @@
+import { describe, expect, it } from "vitest";
+import {
+  createVault,
+  decryptFolderName,
+  decryptItem,
+  encryptFolderName,
+  encryptItem,
+  entropyBits,
+  generatePassword,
+  generateKeyPair,
+  openVault,
+  randomInt,
+  randomBytes,
+  type ServerVault,
+} from "./index";
+
+const uuid = () => crypto.randomUUID();
+
+describe("vault and item encryption", () => {
+  it("creates a vault only its owner can open", async () => {
+    const owner = await generateKeyPair();
+    const stranger = await generateKeyPair();
+    const id = uuid();
+    const created = await createVault(id, owner.publicKey, { name: "Personal" });
+    const server: ServerVault = { id, metaCt: created.request.metaCt, envelopes: [{ keyVersion: 1, envelope: created.request.envelope }] };
+
+    const opened = await openVault(owner.privateKey, owner.publicKey, server);
+    expect(opened.meta.name).toBe("Personal");
+    expect(Buffer.from(opened.keys.get(1)!).equals(Buffer.from(created.vaultKey))).toBe(true);
+    await expect(openVault(stranger.privateKey, stranger.publicKey, server)).rejects.toThrow();
+    // an envelope moved to another vault id does not open
+    await expect(openVault(owner.privateKey, owner.publicKey, { ...server, id: uuid() })).rejects.toThrow();
+  });
+
+  it("round-trips an item and never leaks plaintext into the upload", async () => {
+    const vk = randomBytes(32);
+    const itemId = uuid();
+    const secret = { title: "Bank", password: "p@ss-w0rd-UNIQUE" };
+    const enc = await encryptItem(vk, 1, itemId, 1, secret);
+    expect(JSON.stringify(enc)).not.toContain("UNIQUE");
+    const out = await decryptItem<typeof secret>(new Map([[1, vk]]), { id: itemId, revision: 1, ...enc });
+    expect(out).toEqual(secret);
+  });
+
+  it("uses a fresh data key for every revision", async () => {
+    const vk = randomBytes(32);
+    const a = await encryptItem(vk, 1, "i", 1, { x: 1 });
+    const b = await encryptItem(vk, 1, "i", 1, { x: 1 });
+    expect(a.wrappedDek).not.toBe(b.wrappedDek);
+    expect(a.payloadCt).not.toBe(b.payloadCt);
+  });
+
+  it("binds ciphertext to the item id and revision (no replay or swapping)", async () => {
+    const vk = randomBytes(32);
+    const enc = await encryptItem(vk, 1, "item-a", 2, { x: 1 });
+    const keys = new Map([[1, vk]]);
+    await expect(decryptItem(keys, { id: "item-b", revision: 2, ...enc })).rejects.toThrow();
+    await expect(decryptItem(keys, { id: "item-a", revision: 1, ...enc })).rejects.toThrow(); // old revision
+    await expect(decryptItem(keys, { id: "item-a", revision: 3, ...enc })).rejects.toThrow();
+  });
+
+  it("supports several vault key versions after a rotation", async () => {
+    const v1 = randomBytes(32);
+    const v2 = randomBytes(32);
+    const old = await encryptItem(v1, 1, "i", 1, { n: "old" });
+    const fresh = await encryptItem(v2, 2, "j", 1, { n: "new" });
+    const keys = new Map([[1, v1], [2, v2]]);
+    expect(await decryptItem(keys, { id: "i", revision: 1, ...old })).toEqual({ n: "old" });
+    expect(await decryptItem(keys, { id: "j", revision: 1, ...fresh })).toEqual({ n: "new" });
+    await expect(decryptItem(new Map([[2, v2]]), { id: "i", revision: 1, ...old })).rejects.toThrow("missing");
+  });
+
+  it("encrypts folder names bound to the folder", async () => {
+    const vk = randomBytes(32);
+    const ct = await encryptFolderName(vk, 1, "f1", 1, "Banking");
+    const keys = new Map([[1, vk]]);
+    expect(await decryptFolderName(keys, { id: "f1", revision: 1 }, ct)).toBe("Banking");
+    await expect(decryptFolderName(keys, { id: "f2", revision: 1 }, ct)).rejects.toThrow();
+  });
+});
+
+describe("password generator", () => {
+  it("honours length and selected character classes", () => {
+    for (let i = 0; i < 200; i++) {
+      const p = generatePassword({ length: 12 });
+      expect(p).toHaveLength(12);
+      expect(p).toMatch(/[a-z]/);
+      expect(p).toMatch(/[A-Z]/);
+      expect(p).toMatch(/[0-9]/);
+      expect(p).toMatch(/[^A-Za-z0-9]/);
+    }
+    expect(generatePassword({ length: 30, upper: false, symbols: false, digits: false })).toMatch(/^[a-z]{30}$/);
+  });
+
+  it("excludes ambiguous characters when asked", () => {
+    for (let i = 0; i < 100; i++) expect(generatePassword({ length: 40, excludeAmbiguous: true })).not.toMatch(/[0O1lI|`'"]/);
+  });
+
+  it("rejects impossible requests", () => {
+    expect(() => generatePassword({ lower: false, upper: false, digits: false, symbols: false })).toThrow();
+    expect(() => generatePassword({ length: 2 })).toThrow(); // fewer slots than classes
+    expect(() => generatePassword({ length: 1000 })).toThrow();
+  });
+
+  it("does not repeat and is not biased toward any character", () => {
+    expect(new Set(Array.from({ length: 500 }, () => generatePassword())).size).toBe(500);
+    // 10-symbol alphabet, 100k draws: each bucket should be near 10k (a modulo-biased draw would drift)
+    const counts = new Array(10).fill(0);
+    for (let i = 0; i < 100_000; i++) counts[randomInt(10)]++;
+    for (const c of counts) expect(Math.abs(c - 10_000)).toBeLessThan(500);
+  });
+
+  it("reports entropy", () => {
+    expect(entropyBits({ length: 20, symbols: false })).toBeCloseTo(20 * Math.log2(62), 0);
+    expect(entropyBits({ length: 10, lower: false, upper: false, symbols: false })).toBeCloseTo(10 * Math.log2(10), 0);
+  });
+});
+
+import { decryptExport, encryptExport } from "./index";
+
+describe("password-protected export", () => {
+  it("round-trips, and fails for a wrong password or a modified file", async () => {
+    const data = { items: [{ title: "A", password: "UNIQUE-secret" }] };
+    const file = await encryptExport("export pass", data);
+    expect(JSON.stringify(file)).not.toContain("UNIQUE");
+    expect(await decryptExport("export pass", file)).toEqual(data);
+    await expect(decryptExport("wrong", file)).rejects.toThrow();
+    await expect(decryptExport("export pass", { ...file, ct: file.ct.slice(0, -4) + "AAAA" })).rejects.toThrow();
+  });
+});
+
+import { decryptAttachmentContent, decryptAttachmentMeta, encryptAttachment, rotateVaultKey } from "./index";
+
+describe("attachments", () => {
+  const keys = (k: Uint8Array) => new Map([[1, k]]);
+  it("round-trips, hides name and content, and is bound to its id", async () => {
+    const vk = new Uint8Array(32).fill(7);
+    const data = new TextEncoder().encode("PASSPORT-UNIQUE-0001");
+    const enc = await encryptAttachment(vk, 1, "att-1", data, { name: "passport.pdf", type: "application/pdf", size: data.length });
+    const ref = { id: "att-1", keyVersion: 1, wrappedKey: enc.wrappedKey, metaCt: enc.metaCt };
+    expect(Buffer.from(enc.content).toString("latin1")).not.toContain("PASSPORT");
+    expect(enc.metaCt + enc.wrappedKey).not.toContain("passport");
+    expect(await decryptAttachmentMeta(keys(vk), ref)).toEqual({ name: "passport.pdf", type: "application/pdf", size: data.length });
+    expect(new TextDecoder().decode(await decryptAttachmentContent(keys(vk), ref, enc.content))).toBe("PASSPORT-UNIQUE-0001");
+
+    // moving the ciphertext to another attachment id, truncating or flipping a bit all fail
+    await expect(decryptAttachmentContent(keys(vk), { ...ref, id: "att-2" }, enc.content)).rejects.toThrow();
+    await expect(decryptAttachmentContent(keys(vk), ref, enc.content.slice(0, 20))).rejects.toThrow();
+    const flipped = enc.content.slice();
+    flipped[flipped.length - 1]! ^= 1;
+    await expect(decryptAttachmentContent(keys(vk), ref, flipped)).rejects.toThrow();
+    await expect(decryptAttachmentContent(keys(new Uint8Array(32)), ref, enc.content)).rejects.toThrow();
+  });
+
+  it("survives vault key rotation without re-encrypting the file", async () => {
+    const vk = new Uint8Array(32).fill(9);
+    const data = new TextEncoder().encode("kept");
+    const enc = await encryptAttachment(vk, 1, "att-9", data, { name: "a", type: "t", size: 4 });
+    const { vaultKey, request } = await rotateVaultKey({
+      vaultId: "v1",
+      meta: { name: "V" },
+      keys: keys(vk),
+      items: [],
+      folders: [],
+      attachments: [{ id: "att-9", keyVersion: 1, wrappedKey: enc.wrappedKey }],
+      members: [],
+      newKeyVersion: 2,
+    });
+    const rewrapped = request.attachments[0]!;
+    const ref = { id: "att-9", keyVersion: 2, wrappedKey: rewrapped.wrappedKey, metaCt: enc.metaCt };
+    expect(new TextDecoder().decode(await decryptAttachmentContent(new Map([[2, vaultKey]]), ref, enc.content))).toBe("kept");
+    await expect(decryptAttachmentContent(keys(vk), { ...ref, keyVersion: 1 }, enc.content)).rejects.toThrow();
+  });
+});
+
+describe("organization recovery escrow", () => {
+  it("lets the escrow key holder reach an enrolled account key and issue a new recovery key", async () => {
+    const { createAccount, createEscrowKey, sealAccountKeyToEscrow, openEscrowedAccountKey, issueRecoveryKey, recoverAccountKey, recoveryAuthKeyFor } = await import("./index");
+    const orgId = uuid();
+    const member = await createAccount("correct horse battery staple");
+    const escrow = await createEscrowKey();
+
+    const envelope = await sealAccountKeyToEscrow(escrow.publicKey, member.unlocked.accountKey, orgId);
+    const ak = await openEscrowedAccountKey(escrow.escrowKey, envelope, orgId);
+    expect(Buffer.from(ak)).toEqual(Buffer.from(member.unlocked.accountKey));
+
+    const issued = await issueRecoveryKey(ak);
+    expect(await recoveryAuthKeyFor(issued.recoveryKey)).toBe(issued.recoveryAuthKey);
+    expect(Buffer.from(await recoverAccountKey(issued.recoveryKey, issued.recoveryEnvelope))).toEqual(Buffer.from(ak));
+  });
+
+  it("is bound to the organization and to the escrow key", async () => {
+    const { createAccount, createEscrowKey, sealAccountKeyToEscrow, openEscrowedAccountKey } = await import("./index");
+    const member = await createAccount("correct horse battery staple");
+    const escrow = await createEscrowKey();
+    const other = await createEscrowKey();
+    const envelope = await sealAccountKeyToEscrow(escrow.publicKey, member.unlocked.accountKey, uuid());
+    await expect(openEscrowedAccountKey(escrow.escrowKey, envelope, uuid())).rejects.toThrow();
+    await expect(openEscrowedAccountKey(other.escrowKey, envelope, uuid())).rejects.toThrow();
+    await expect(openEscrowedAccountKey("garbage", envelope, uuid())).rejects.toThrow();
+  });
+});
+
+describe("passkey sign-in (PRF)", () => {
+  it("unlocks without the master password, only with the same authenticator output and credential", async () => {
+    const { createAccount, newPasskeySalt, wrapAccountKeyForPasskey, unwrapAccountKeyFromPasskey, unlockWithAccountKey, randomBytes } = await import("./index");
+    const acct = await createAccount("some long password");
+    const prf = randomBytes(32); // stands in for the authenticator's PRF output
+    const credentialId = "cred-1";
+    expect(newPasskeySalt()).toHaveLength(43);
+
+    const envelope = await wrapAccountKeyForPasskey(prf, acct.unlocked.accountKey, credentialId);
+    const ak = await unwrapAccountKeyFromPasskey(prf, envelope, credentialId);
+    expect(Buffer.from(ak)).toEqual(Buffer.from(acct.unlocked.accountKey));
+
+    const unlocked = await unlockWithAccountKey(ak, { wrappedPrivateKey: acct.material.wrappedPrivateKey, publicKey: acct.material.publicKey });
+    expect(Buffer.from(unlocked.privateKey)).toEqual(Buffer.from(acct.unlocked.privateKey));
+
+    await expect(unwrapAccountKeyFromPasskey(randomBytes(32), envelope, credentialId)).rejects.toThrow();
+    await expect(unwrapAccountKeyFromPasskey(prf, envelope, "cred-2")).rejects.toThrow(); // bound to the credential
+    await expect(unwrapAccountKeyFromPasskey(randomBytes(16), envelope, credentialId)).rejects.toThrow();
+  });
+});

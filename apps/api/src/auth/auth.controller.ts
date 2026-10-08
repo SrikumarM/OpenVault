@@ -1,0 +1,316 @@
+import { createHmac } from "node:crypto";
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpException,
+  Inject,
+  OnModuleInit,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from "@nestjs/common";
+import { hash, verify } from "@node-rs/argon2";
+import {
+  changePasswordSchema,
+  loginRequestSchema,
+  passkeyOptionsSchema,
+  passkeySignInOptionsSchema,
+  passkeySignInSchema,
+  type PasskeySignInOptionsRequest,
+  type PasskeySignInRequest,
+  type PasskeyOptionsRequest,
+  preloginRequestSchema,
+  recoverCompleteSchema,
+  recoverStartSchema,
+  stepUpSchema,
+  type ChangePasswordRequest,
+  type LoginRequest,
+  type PreloginRequest,
+  type PreloginResponse,
+  type RecoverCompleteRequest,
+  type RecoverStartRequest,
+  type StepUpRequest,
+} from "@pm/validation";
+import type { User } from "@prisma/client";
+import type { Request, Response } from "express";
+import { AuditService } from "../audit/audit.service";
+import { notify } from "../notifications/notifications";
+
+import { APP_CONFIG, type AppConfig } from "../common/config";
+import { ZodPipe } from "../common/errors";
+import { PrismaService } from "../common/prisma.service";
+import { RedisService } from "../common/redis.service";
+import { AuthedRequest, SessionGuard } from "./guards";
+import { unb64 } from "./key-material";
+import { checkSecondFactor } from "./mfa.controller";
+import { PasskeyService } from "./passkeys";
+import { SESSION_COOKIE, SESSION_TTL_MS, SessionService } from "./session.service";
+
+const DEFAULT_KDF = { alg: "argon2id", m: 65536, t: 3, p: 1 } as const;
+const b64 = (x: Uint8Array | null): string | null => (x ? Buffer.from(x).toString("base64url") : null);
+const tooMany = () => new HttpException({ code: "RATE_LIMITED", message: "Too many requests" }, 429);
+
+@Controller("auth")
+export class AuthController implements OnModuleInit {
+  /** Verified against when the account does not exist, so timing does not reveal which emails are registered. */
+  private dummyHash = "";
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+    private readonly sessions: SessionService,
+    private readonly audit: AuditService,
+    private readonly passkeys: PasskeyService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+  ) {}
+
+  async onModuleInit(): Promise<void> {
+    this.dummyHash = await hash(Buffer.alloc(32, 7).toString("base64url"));
+  }
+
+  /** Returns KDF settings. Unknown emails get a stable fake salt so enumeration is not possible. */
+  @Post("prelogin")
+  @HttpCode(200)
+  async prelogin(@Body(new ZodPipe(preloginRequestSchema)) body: PreloginRequest, @Req() req: Request): Promise<PreloginResponse> {
+    if (!(await this.redis.allow(`prelogin:ip:${req.ip}`, 60, 60))) throw tooMany();
+    const user = await this.prisma.user.findUnique({ where: { email: body.email } });
+    if (user?.kdfSalt && user.kdfParams && user.status === "ACTIVE") {
+      return { kdfSalt: b64(user.kdfSalt)!, kdfParams: user.kdfParams as PreloginResponse["kdfParams"] };
+    }
+    const fake = createHmac("sha256", this.config.AUDIT_HMAC_KEY).update(`prelogin:${body.email}`).digest().subarray(0, 16);
+    return { kdfSalt: fake.toString("base64url"), kdfParams: { ...DEFAULT_KDF } };
+  }
+
+  /**
+   * Passkey sign-in step 1: prove the password, then get a challenge for the registered passkeys.
+   * Shares the login rate limits, so it cannot be used to guess passwords more cheaply.
+   */
+  @Post("passkeys/options")
+  @HttpCode(200)
+  async passkeyOptions(@Body(new ZodPipe(passkeyOptionsSchema)) body: PasskeyOptionsRequest, @Req() req: Request) {
+    const emailKey = createHmac("sha256", this.config.AUDIT_HMAC_KEY).update(body.email).digest("hex").slice(0, 32);
+    if (!(await this.redis.allow(`login:ip:${req.ip}`, 30, 60)) || !(await this.redis.allow(`login:acct:${emailKey}`, 8, 300))) throw tooMany();
+    const user = await this.prisma.user.findUnique({ where: { email: body.email } });
+    const candidate = user?.status === "ACTIVE" && user.authHash ? user.authHash : this.dummyHash;
+    const ok = await verify(candidate, body.authKey);
+    if (!user || !ok || user.status !== "ACTIVE") throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid email or credentials" });
+    return this.passkeys.loginOptions(user.id);
+  }
+
+  @Post("login")
+  @HttpCode(200)
+  async login(
+    @Body(new ZodPipe(loginRequestSchema)) body: LoginRequest,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const emailKey = createHmac("sha256", this.config.AUDIT_HMAC_KEY).update(body.email).digest("hex").slice(0, 32);
+    if (
+      !(await this.redis.allow(`login:ip:${req.ip}`, 30, 60)) ||
+      !(await this.redis.allow(`login:acct:${emailKey}`, 8, 300))
+    ) {
+      throw tooMany();
+    }
+
+    const user = await this.prisma.user.findUnique({ where: { email: body.email } });
+    const candidate = user?.status === "ACTIVE" && user.authHash ? user.authHash : this.dummyHash;
+    const ok = await verify(candidate, body.authKey);
+
+    if (!user || !ok || user.status !== "ACTIVE") {
+      await this.audit.append({ actorId: user?.id ?? null, action: "auth.login", outcome: "failure", ip: req.ip });
+      throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid email or credentials" });
+    }
+
+    const hasPasskey = (await this.passkeys.count(user.id)) > 0;
+    if (user.totpEnabledAt || hasPasskey) {
+      if (!body.totp && !body.passkey) {
+        throw new UnauthorizedException({
+          code: "MFA_REQUIRED",
+          message: "Enter your verification code",
+          details: { methods: [...(user.totpEnabledAt ? ["totp"] : []), ...(hasPasskey ? ["passkey"] : [])] },
+        });
+      }
+      const second = body.passkey ? await this.passkeys.verifyLogin(user.id, body.passkey) : await checkSecondFactor(this.prisma, this.config, user, body.totp ?? "");
+      if (!second) {
+        await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "failure", ip: req.ip, detail: { reason: "mfa" } });
+        throw new UnauthorizedException({ code: "INVALID_CODE", message: "Invalid verification code" });
+      }
+    }
+
+    return this.startSession(user, req, res);
+  }
+
+  private async startSession(user: User, req: Request, res: Response, detail?: Record<string, string>) {
+    const { token, csrfToken } = await this.sessions.create(user.id);
+    await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "success", ip: req.ip, ...(detail ? { detail } : {}) });
+    res.cookie(SESSION_COOKIE, token, {
+      httpOnly: true,
+      secure: this.config.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      maxAge: SESSION_TTL_MS,
+    });
+    return {
+      csrfToken,
+      user: { id: user.id, email: user.email },
+      keys: {
+        kdfSalt: b64(user.kdfSalt),
+        kdfParams: user.kdfParams,
+        wrappedAccountKey: b64(user.wrappedAccountKey),
+        wrappedPrivateKey: b64(user.wrappedPrivateKey),
+        publicKey: b64(user.publicKey),
+      },
+    };
+  }
+
+  /**
+   * Passkey-only sign-in, step 1: no password. Returns a challenge and the PRF inputs for the user's sign-in passkeys.
+   * Unknown emails get a same-shaped answer.
+   */
+  @Post("passkeys/login/options")
+  @HttpCode(200)
+  async passkeySignInOptions(@Body(new ZodPipe(passkeySignInOptionsSchema)) body: PasskeySignInOptionsRequest, @Req() req: Request) {
+    if (!(await this.redis.allow(`login:ip:${req.ip}`, 30, 60))) throw tooMany();
+    return this.passkeys.signInOptions(body.email);
+  }
+
+  /**
+   * Passkey-only sign-in, step 2. The assertion must carry user verification (PIN or biometric), which is what
+   * makes it as strong as password plus a second factor. The reply includes the passkey's envelope, which only the
+   * authenticator's PRF output can open.
+   */
+  @Post("passkeys/login")
+  @HttpCode(200)
+  async passkeySignIn(
+    @Body(new ZodPipe(passkeySignInSchema)) body: PasskeySignInRequest,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (!(await this.redis.allow(`login:ip:${req.ip}`, 30, 60))) throw tooMany();
+    const found = await this.passkeys.signIn(body.challengeId, body.response);
+    if (!found) {
+      await this.audit.append({ actorId: null, action: "auth.login", outcome: "failure", ip: req.ip, detail: { method: "passkey" } });
+      throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "The passkey could not be verified" });
+    }
+    const session = await this.startSession(found.user, req, res, { method: "passkey" });
+    return { ...session, passkey: { credentialId: found.credential.credentialId, envelope: b64(found.credential.prfEnvelope) } };
+  }
+
+  /** Re-enter the password to unlock high-risk actions for a short window (docs/AUTHORIZATION.md section 6). */
+  @Post("step-up")
+  @HttpCode(204)
+  @UseGuards(SessionGuard)
+  async stepUp(@Body(new ZodPipe(stepUpSchema)) body: StepUpRequest, @Req() req: AuthedRequest): Promise<void> {
+    if (!(await this.redis.allow(`stepup:${req.session.userId}`, 8, 300))) throw tooMany();
+    const ok = req.session.user.authHash ? await verify(req.session.user.authHash, body.authKey) : false;
+    await this.audit.append({ actorId: req.session.userId, action: "auth.step_up", outcome: ok ? "success" : "failure", ip: req.ip });
+    if (!ok) throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid credentials" });
+    await this.sessions.markStepUp(req.session.id);
+  }
+
+  /**
+   * Master password change. The Account Key stays the same (only re-wrapped), so vault data is untouched.
+   * Every session is revoked, including this one.
+   */
+  @Post("password/change")
+  @HttpCode(204)
+  @UseGuards(SessionGuard)
+  async changePassword(
+    @Body(new ZodPipe(changePasswordSchema)) body: ChangePasswordRequest,
+    @Req() req: AuthedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    const userId = req.session.userId;
+    if (!(await this.redis.allow(`pwchange:${userId}`, 5, 300))) throw tooMany();
+    const ok = req.session.user.authHash ? await verify(req.session.user.authHash, body.currentAuthKey) : false;
+    if (!ok) {
+      await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "failure", ip: req.ip });
+      throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid credentials" });
+    }
+    const authHash = await hash(body.authKey);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, authHash, wrappedAccountKey: unb64(body.wrappedAccountKey) },
+      });
+      await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+      await notify(tx, userId, "security.password_changed");
+      await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "success", ip: req.ip }, tx);
+    });
+    res.clearCookie(SESSION_COOKIE, { path: "/" });
+  }
+
+  /** Step 1 of recovery: the user's recovery envelope. Unknown emails get a same-shaped fake that fails to open. */
+  @Post("recover/start")
+  @HttpCode(200)
+  async recoverStart(@Body(new ZodPipe(recoverStartSchema)) body: RecoverStartRequest, @Req() req: Request) {
+    if (!(await this.redis.allow(`recover:ip:${req.ip}`, 20, 60))) throw tooMany();
+    const user = await this.prisma.user.findUnique({ where: { email: body.email } });
+    if (user?.recoveryEnvelope && user.status === "ACTIVE") return { recoveryEnvelope: b64(user.recoveryEnvelope)! };
+    const fake = createHmac("sha256", this.config.AUDIT_HMAC_KEY).update(`recover:${body.email}`).digest();
+    return { recoveryEnvelope: Buffer.concat([fake, fake, fake, fake.subarray(0, 8)]).toString("base64url") };
+  }
+
+  /**
+   * Step 2: the client proves it holds the Recovery Key (one-way derived key), then sets a new
+   * master password. There is no server-side way to reset a password without the Recovery Key.
+   */
+  @Post("recover/complete")
+  @HttpCode(204)
+  async recoverComplete(@Body(new ZodPipe(recoverCompleteSchema)) body: RecoverCompleteRequest, @Req() req: Request): Promise<void> {
+    const emailKey = createHmac("sha256", this.config.AUDIT_HMAC_KEY).update(body.email).digest("hex").slice(0, 32);
+    if (!(await this.redis.allow(`recover:ip:${req.ip}`, 20, 60)) || !(await this.redis.allow(`recover:acct:${emailKey}`, 5, 3600))) {
+      throw tooMany();
+    }
+    const user = await this.prisma.user.findUnique({ where: { email: body.email } });
+    const candidate = user?.status === "ACTIVE" && user.recoveryAuthHash ? user.recoveryAuthHash : this.dummyHash;
+    const ok = await verify(candidate, body.recoveryAuthKey);
+    if (!user || !ok) {
+      await this.audit.append({ actorId: user?.id ?? null, action: "auth.recover", outcome: "failure", ip: req.ip });
+      throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid recovery details" });
+    }
+    const authHash = await hash(body.authKey);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, authHash, wrappedAccountKey: unb64(body.wrappedAccountKey) },
+      });
+      await tx.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      await notify(tx, user.id, "security.recovered");
+      await this.audit.append({ actorId: user.id, action: "auth.recover", outcome: "success", ip: req.ip }, tx);
+    });
+  }
+
+  /** Key blobs for unlocking after a page reload (the session survives, the in-memory keys do not). */
+  @Get("keys")
+  @UseGuards(SessionGuard)
+  keys(@Req() req: AuthedRequest) {
+    const u = req.session.user;
+    return {
+      kdfSalt: b64(u.kdfSalt),
+      kdfParams: u.kdfParams,
+      wrappedAccountKey: b64(u.wrappedAccountKey),
+      wrappedPrivateKey: b64(u.wrappedPrivateKey),
+      publicKey: b64(u.publicKey),
+    };
+  }
+
+  @Get("me")
+  @UseGuards(SessionGuard)
+  me(@Req() req: AuthedRequest) {
+    return { user: { id: req.session.user.id, email: req.session.user.email }, csrfToken: req.session.csrfSecret };
+  }
+
+  @Post("logout")
+  @HttpCode(204)
+  @UseGuards(SessionGuard)
+  async logout(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response): Promise<void> {
+    await this.sessions.revoke(req.session.id);
+    await this.audit.append({ actorId: req.session.userId, action: "auth.logout", outcome: "success", ip: req.ip });
+    res.clearCookie(SESSION_COOKIE, { path: "/" });
+  }
+}

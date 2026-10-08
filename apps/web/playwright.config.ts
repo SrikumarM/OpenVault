@@ -1,0 +1,49 @@
+import { readFileSync, existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { defineConfig } from "@playwright/test";
+
+/** Runs the real API (against the *_test database) and the real web app, then drives a browser. */
+function testEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  const file = resolve(__dirname, "../api/.env.test");
+  if (existsSync(file)) {
+    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+      const m = line.match(/^([A-Z_]+)=(.*)$/);
+      if (m) out[m[1]!] = m[2]!;
+    }
+  }
+  // CI provides these through the environment instead of a file.
+  for (const k of ["DATABASE_URL", "REDIS_URL", "AUDIT_HMAC_KEY"]) if (process.env[k]) out[k] = process.env[k]!;
+  return out;
+}
+
+const API_PORT = 4100;
+const WEB_PORT = 3100;
+const env = { ...testEnv(), NODE_ENV: "test", PORT: String(API_PORT), WEB_ORIGIN: `http://localhost:${WEB_PORT}` };
+
+export default defineConfig({
+  testDir: "./e2e",
+  timeout: 120_000,
+  expect: { timeout: 20_000 },
+  fullyParallel: false,
+  workers: 1,
+  reporter: [["list"]],
+  globalSetup: "./e2e/global-setup.ts",
+  use: { baseURL: `http://localhost:${WEB_PORT}`, trace: "retain-on-failure", screenshot: "only-on-failure" },
+  webServer: [
+    {
+      command: "corepack pnpm --dir ../api exec tsc -p tsconfig.build.json && node ../api/dist/main.js",
+      url: `http://localhost:${API_PORT}/api/v1/health`,
+      env,
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+    {
+      command: `corepack pnpm exec next dev -p ${WEB_PORT}`,
+      url: `http://localhost:${WEB_PORT}/login`,
+      env: { API_ORIGIN: `http://localhost:${API_PORT}` },
+      reuseExistingServer: false,
+      timeout: 180_000,
+    },
+  ],
+});

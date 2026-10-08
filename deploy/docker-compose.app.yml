@@ -1,0 +1,47 @@
+# Application stack: API + web. Part 2 of 3 (db, app, proxy), same host.
+# Needs the db stack running and the external network to exist: docker network create pm-net
+# Nothing is published to the host here; the proxy stack is the only public entry point.
+name: pm-app
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379
+      WEB_ORIGIN: ${PM_PUBLIC_URL:?e.g. https://vault.example.com}
+      AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:?}
+      SETUP_TOKEN: ${SETUP_TOKEN:?required in production}
+      TRUST_PROXY_HOPS: "1"
+      AUDIT_FORWARD_URL: ${AUDIT_FORWARD_URL:-}
+      AUDIT_FORWARD_SECRET: ${AUDIT_FORWARD_SECRET:-}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+      SMTP_URL: ${SMTP_URL:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+    networks: [pm-net]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: web
+    restart: unless-stopped
+    environment:
+      API_ORIGIN: http://api:4000
+    depends_on: [api]
+    networks: [pm-net]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+networks:
+  pm-net:
+    external: true
+    name: ${PM_NETWORK:-pm-net}

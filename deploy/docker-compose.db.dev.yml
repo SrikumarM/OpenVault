@@ -1,0 +1,7 @@
+# Dev override: publish DB ports on localhost only so the API can run outside Docker.
+# Use: docker compose -f docker-compose.db.yml -f docker-compose.db.dev.yml up -d
+services:
+  postgres:
+    ports: ["127.0.0.1:5432:5432"]
+  redis:
+    ports: ["127.0.0.1:6379:6379"]

@@ -1,0 +1,146 @@
+# Cryptography and Key Hierarchy
+
+Status: **Draft for review (Phase 0).** This design needs an independent cryptographic review before Phase 3 code is merged. It uses only standard primitives and does not invent any.
+
+## 1. Primitives
+
+| Purpose | Primitive | Notes |
+|---|---|---|
+| Password KDF | Argon2id (RFC 9106) | Client-side, via a vetted WASM build; initial params m=64 MiB, t=3, p=1 (tunable per account, stored with the account) |
+| Key derivation / separation | HKDF-SHA-256 (RFC 5869) | Distinct `info` label per purpose |
+| Symmetric AEAD | AES-256-GCM | Web Crypto; 96-bit random nonce; 128-bit tag |
+| Asymmetric key agreement | ECDH P-256 + HKDF + AES-GCM (HPKE-style, RFC 9180 shape) | P-256 is available in Web Crypto and .NET; revisit X25519 when universally supported |
+| Signing (key directory, audit chain) | ECDSA P-256 / HMAC-SHA-256 | See §6 |
+| Randomness | `crypto.getRandomValues()` / OS CSPRNG | Never `Math.random()` |
+| Server-side auth hash | Argon2id | Applied to the client's auth key, never to the master password |
+
+## 2. Key hierarchy
+
+```text
+Master password + per-user salt
+        |  Argon2id (client)
+        v
+   Master Key (MK, 256-bit)           never leaves the client, never stored
+        |  HKDF-SHA-256
+        +--> Auth Key   (info="pm/auth/v1")  -> sent to server; server stores Argon2id(authKey, serverSalt)
+        +--> KEK        (info="pm/kek/v1")   -> wraps the Account Key
+
+Account Key (AK, random 256-bit)      wrapped by KEK, stored on server as ciphertext
+        +--> wraps User Private Key (ECDH P-256)
+        +--> wraps Device-local secrets (per device, optional)
+
+User Key Pair: public key stored in clear (plus fingerprint); private key stored wrapped by AK
+
+Vault Key (VK, random 256-bit, one per vault)
+        +--> stored once per member as a Key Envelope (VK encrypted to that member's public key)
+
+Item Data Key (DEK, random 256-bit, one per item)
+        +--> wrapped by VK (AES-GCM, AAD = itemId)
+        +--> encrypts item payload
+
+Recovery Key (RK, random 256-bit, shown once)
+        +--> wraps a second copy of AK (recovery envelope)
+```
+
+Separation rules:
+
+- Authentication, vault encryption, sharing, recovery, and session credentials are all derived from or stored with **different** keys and labels.
+- The server never receives MK, KEK, AK, VK, any DEK, or the master password.
+- The master password is never logged and never put in a URL.
+
+## 3. Encrypted payload format (v1)
+
+Binary container, base64url-encoded for transport, with a JSON header kept short and authenticated:
+
+```json
+{
+  "v": 1,
+  "alg": "A256GCM",
+  "kid": "<key id that was used to wrap or encrypt>",
+  "nonce": "<12 random bytes, base64url>",
+  "ct": "<ciphertext || tag, base64url>"
+}
+```
+
+- **AAD** (authenticated, not stored in the payload): `v | alg | kid | resourceType | resourceId | fieldId | revision`. Moving a ciphertext to another item, field, or revision makes decryption fail.
+- Every payload has a version `v`. Unknown versions are rejected, never guessed.
+- Migrations: the client decrypts with the old version and re-encrypts with the current version, then uploads the new revision.
+
+### Nonce policy
+
+- 96-bit random nonce per encryption, from the CSPRNG.
+- A key is limited to 2^32 encryptions (NIST SP 800-38D). Because each item has its own DEK and each revision re-encrypts under it, this limit is far from reachable. Vault keys wrap only small DEKs and are rotated on membership change.
+- Never derive nonces from counters across devices.
+
+## 4. Flows
+
+### Registration
+
+1. Client generates a salt, derives MK, then Auth Key and KEK.
+2. Client generates AK, the user key pair, and the Recovery Key.
+3. Client uploads: salt, KDF params, Auth Key, wrapped AK, public key, wrapped private key, recovery envelope.
+4. Server stores `Argon2id(AuthKey, serverSalt)` and the opaque blobs.
+5. The Recovery Key is shown once for the user to save. It is never sent.
+
+### Login / unlock
+
+Server verifies the Auth Key. Client receives the wrapped AK, derives KEK from the master password, and unwraps AK locally. Session authentication and vault unlock are separate: a valid session alone does not give access to plaintext.
+
+### Master password change
+
+Derive a new MK, then re-wrap AK under the new KEK. Vault data does not change. Active sessions are revoked.
+
+### Recovery
+
+Recovery Key unwraps the recovery envelope to get AK, then the user sets a new master password and AK is re-wrapped. **There is no server-side reset that decrypts a vault.** If both the master password and the Recovery Key are lost, the data is unrecoverable. Optional organization escrow is a separate, opt-in design (see [Organization recovery escrow](#organization-recovery-escrow) below).
+
+### Sharing
+
+Sharer unwraps VK (or DEK), encrypts it to the recipient's public key (ephemeral ECDH, HKDF, AES-GCM), and uploads a Key Envelope. Revocation removes the envelope server-side; because the recipient may have cached keys, revoking membership of a sensitive vault triggers a **VK rotation** (re-wrap all DEKs under a new VK, re-issue envelopes to remaining members). Already-copied secrets can never be erased remotely.
+
+## 5. Key rotation
+
+| Key | Trigger | Action |
+|---|---|---|
+| Master password | User change | Re-wrap AK |
+| AK | Suspected compromise | New AK; re-wrap private key and recovery envelope |
+| VK | Member removed / manual | New VK; re-wrap all item DEKs; new envelopes |
+| DEK | Item re-encrypted | New DEK per revision where practical |
+| Recovery Key | User request | Generate new RK; replace recovery envelope |
+| KDF params | Policy upgrade | Re-derive at next login, re-wrap AK |
+
+## 6. Known risks and mitigations
+
+- **Server substituting a user's public key** (malicious admin or DB access): publish key fingerprints and let users verify them out of band; later add a signed key directory with a transparency log.
+- **Phishing and malicious JS delivery**: strict CSP, SRI, no third-party scripts, reproducible builds. A compromised web server can serve malicious code; this is an inherent limit of web-delivered E2EE and is documented in `THREAT-MODEL.md`.
+- **Memory exposure**: keys are `CryptoKey` objects with `extractable: false` wherever the API allows; clear buffers on lock.
+- **Audit chain**: each record includes `HMAC-SHA-256(serverAuditKey, previousHash || record)`. The key is a server secret, rotated and escrowed per `DEPLOYMENT.md`.
+- **Metadata**: item titles, URLs, and folder names are treated as sensitive and encrypted by default. Only identifiers, types, timestamps, and sizes stay in clear (needed for sync and authorization). This cost is documented in `DATABASE.md`.
+
+## 7. Test requirements (gate for Phase 3)
+
+- Known-answer tests for Argon2id, HKDF, AES-GCM using published vectors.
+- Round-trip tests for every payload type and version.
+- Tamper tests: modified ciphertext, tag, nonce, AAD, header, or version must fail.
+- Nonce uniqueness test over a large sample.
+- Cross-implementation vectors shared with the future .NET client.
+- Property-based tests for wrap/unwrap and envelope round-trips.
+
+### Organization recovery escrow
+
+Opt-in per organization and per member. See [BACKUP-RECOVERY.md](BACKUP-RECOVERY.md#organization-recovery-escrow-optional-off-by-default) for the operating model.
+
+- **Escrow Key**: an ECDH P-256 key pair generated in an administrator's browser. Public key and SHA-256 fingerprint are stored on the organization; the private key (PKCS#8) is shown once and kept offline.
+- **Member copy**: `sealToPublicKey(escrowPublic, AK, ctx)` with the same ephemeral-ECDH + HKDF + AES-GCM construction as vault key envelopes, and AAD context `account-key-escrow/<orgId>`, so a copy cannot be replayed into another organization.
+- **Recovery**: the administrator opens the copy, then `issueRecoveryKey(AK)` creates a new random 32-byte Recovery Key, wraps AK under it (`account-key-recovery/v1`, kid `recovery`), and sends only the envelope and the one-way derived recovery auth key. The existing `/auth/recover/complete` flow then lets the member set their own password.
+- **Known weaknesses**: the server supplies the Escrow public key that members seal to (fingerprint comparison is the only defence against substitution); a malicious administrator holding the Escrow Key can take over enrolled accounts; there is no threshold or two-person control.
+
+### Passkey sign-in (WebAuthn PRF)
+
+A passkey signature carries no key material, so a passkey alone cannot decrypt a vault. For authenticators that support the WebAuthn `prf` extension, the vault key stays client-side:
+
+- On registration the browser picks a random 32-byte `salt` and asks the authenticator for `PRF(salt)` (a 32-byte secret only that authenticator can produce, after user verification).
+- `wrapKey = HKDF-SHA-256(PRF output, info "pm/passkey-prf/v1")`. The Account Key is wrapped with it (AES-256-GCM, kid `prf`, AAD context `account-key-passkey/<credentialId>`). The server stores the salt and the envelope; it never receives the PRF output (the client strips client extension results before sending a response).
+- Sign-in: `POST /auth/passkeys/login/options` returns a challenge plus the salts; the assertion must carry user verification; the reply includes the envelope; the browser derives the key from the PRF output, opens AK and then unwraps the private key with AK.
+- Passkeys without PRF support remain second-factor-only.
+- **Trade-offs**: sign-in is as strong as the authenticator and its PIN/biometric. It replaces password plus second factor with a single, phishing-resistant, user-verified factor. Whoever can unlock that authenticator can open the vault. Changing the master password does not affect the passkey envelope (AK does not change); removing the passkey does. Step-up for sensitive actions still uses the master password.

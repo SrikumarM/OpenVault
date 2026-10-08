@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: 246 247 249;
+  --panel: 255 255 255;
+  --line: 224 227 232;
+  --ink: 22 27 34;
+  --muted: 100 108 120;
+  --brand: 37 99 235;
+  --danger: 200 40 40;
+  --ok: 20 130 70;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: 13 17 23;
+    --panel: 22 27 34;
+    --line: 48 54 61;
+    --ink: 230 237 243;
+    --muted: 139 148 158;
+    --brand: 88 166 255;
+    --danger: 255 123 114;
+    --ok: 63 185 80;
+  }
+}
+body {
+  @apply bg-bg text-ink antialiased;
+}
+:focus-visible {
+  @apply outline outline-2 outline-offset-2 outline-brand;
+}

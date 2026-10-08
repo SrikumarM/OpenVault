@@ -1,0 +1,57 @@
+import { z } from "zod";
+
+const schema = z
+  .object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    DATABASE_URL: z.string().url(),
+    REDIS_URL: z.string().url(),
+    WEB_ORIGIN: z.string().url(),
+    AUDIT_HMAC_KEY: z.string().min(32),
+    /** One-time secret that proves the person running first-run setup controls the server. */
+    SETUP_TOKEN: z.string().min(16).optional(),
+    /** Optional signed webhook for shipping audit events to a SIEM. Both or neither. */
+    AUDIT_FORWARD_URL: z.string().url().optional(),
+    AUDIT_FORWARD_SECRET: z.string().min(16).optional(),
+    /** WebAuthn relying party. Defaults to the host of WEB_ORIGIN. */
+    WEBAUTHN_RP_ID: z.string().min(1).optional(),
+    /** Optional email. smtp://user:pass@host:587 (STARTTLS; mandatory in production) or smtps://user:pass@host:465. Both or neither. */
+    SMTP_URL: z
+      .string()
+      .url()
+      .refine((u) => u.startsWith("smtp://") || u.startsWith("smtps://"), "must start with smtp:// or smtps://")
+      .optional(),
+    SMTP_FROM: z.string().min(3).max(200).optional(),
+  })
+  .refine((c) => !!c.SMTP_URL === !!c.SMTP_FROM, {
+    path: ["SMTP_URL"],
+    message: "SMTP_URL and SMTP_FROM must be set together",
+  })
+  .refine((c) => !!c.AUDIT_FORWARD_URL === !!c.AUDIT_FORWARD_SECRET, {
+    path: ["AUDIT_FORWARD_URL"],
+    message: "AUDIT_FORWARD_URL and AUDIT_FORWARD_SECRET must be set together",
+  })
+  .refine((c) => c.NODE_ENV !== "production" || !c.AUDIT_FORWARD_URL || c.AUDIT_FORWARD_URL.startsWith("https://"), {
+    path: ["AUDIT_FORWARD_URL"],
+    message: "must use https in production",
+  })
+  .refine((c) => c.NODE_ENV !== "production" || !!c.SETUP_TOKEN, {
+    path: ["SETUP_TOKEN"],
+    message: "required in production",
+  });
+
+export type AppConfig = z.infer<typeof schema>;
+
+export const APP_CONFIG = Symbol("APP_CONFIG");
+
+/** Fails fast at startup; error messages name the variable but never echo its value. */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  // Compose passes unset optional variables as empty strings; treat them as absent.
+  const present = Object.fromEntries(Object.entries(env).filter(([, v]) => v !== ""));
+  const result = schema.safeParse(present);
+  if (!result.success) {
+    const problems = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`);
+    throw new Error(`Invalid configuration:\n${problems.join("\n")}`);
+  }
+  return result.data;
+}

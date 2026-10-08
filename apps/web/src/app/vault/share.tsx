@@ -1,0 +1,196 @@
+"use client";
+
+import { fromB64u, rotateVaultKey, sealVaultKeyFor, type OpenedVault } from "@pm/crypto";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Button, Card, ErrorText, Field } from "@/components/ui";
+import { api, ApiError } from "@/lib/api";
+import { useSession } from "@/lib/session";
+
+interface Member {
+  userId: string;
+  email: string;
+  publicKey: string | null;
+  publicKeyFingerprint: string | null;
+  owner: boolean;
+  grants: { permission: string; expiresAt: string | null }[];
+}
+interface Found {
+  userId: string;
+  email: string;
+  publicKey: string;
+  publicKeyFingerprint: string;
+}
+
+const LEVELS: Record<string, { label: string; permissions: string[] }> = {
+  read: { label: "Read only", permissions: ["vault.read", "folder.read", "item.read"] },
+  edit: {
+    label: "Read and edit",
+    permissions: ["vault.read", "folder.read", "item.read", "item.create", "item.update", "folder.create"],
+  },
+};
+
+const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong");
+
+export function SharePanel({ vault }: { vault: OpenedVault }) {
+  const { account, reloadVaults } = useSession();
+  const [members, setMembers] = useState<Member[] | null>(null);
+  const [found, setFound] = useState<Found | null>(null);
+  const [level, setLevel] = useState("read");
+  const [expires, setExpires] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      setMembers((await api<{ members: Member[] }>("GET", `/vaults/${vault.id}/members`)).members);
+    } catch {
+      setMembers(null); // not allowed to see sharing for this vault
+    }
+  }, [vault.id]);
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  async function lookup(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    try {
+      const email = String(new FormData(e.currentTarget).get("email"));
+      setFound(await api<Found>("GET", `/users/lookup?email=${encodeURIComponent(email)}`));
+    } catch (err) {
+      setFound(null);
+      setError(err instanceof ApiError && err.status === 404 ? "No colleague with that address." : msg(err));
+    }
+  }
+
+  async function confirmShare() {
+    if (!found) return;
+    setError(null);
+    try {
+      const keyVersion = Math.max(...vault.keys.keys());
+      const envelope = await sealVaultKeyFor(vault.id, keyVersion, vault.keys.get(keyVersion)!, fromB64u(found.publicKey));
+      await api("POST", `/vaults/${vault.id}/members`, {
+        userId: found.userId,
+        keyVersion,
+        envelope,
+        publicKeyFingerprint: found.publicKeyFingerprint,
+        permissions: LEVELS[level]!.permissions,
+        ...(expires ? { expiresAt: new Date(`${expires}T23:59:59`).toISOString() } : {}),
+      });
+      setNotice(`Shared with ${found.email}.`);
+      setFound(null);
+      await refresh();
+    } catch (err) {
+      setError(msg(err));
+    }
+  }
+
+  /** Remove the member, then replace the vault key so their copy of it stops being useful for new data. */
+  async function remove(m: Member) {
+    if (!account || !confirm(`Remove ${m.email}? They keep anything they already saw, but lose access to new data.`)) return;
+    setError(null);
+    try {
+      await api("DELETE", `/vaults/${vault.id}/members/${m.userId}`);
+      const remaining = (await api<{ members: Member[] }>("GET", `/vaults/${vault.id}/members`)).members;
+      const items: { id: string; revision: number; keyVersion: number; wrappedDek: string }[] = [];
+      const folders: { id: string; revision: number; nameCt: string }[] = [];
+      let cursor = 0;
+      for (;;) {
+        const page = await api<{
+          items: { id: string; revision: number; keyVersion: number; wrappedDek: string | null; deleted: boolean }[];
+          folders: { id: string; revision: number; nameCt: string | null; deleted: boolean }[];
+          cursor: number;
+          hasMore: boolean;
+        }>("GET", `/vaults/${vault.id}/changes?cursor=${cursor}&limit=200`);
+        for (const i of page.items) {
+          const at = items.findIndex((x) => x.id === i.id);
+          if (at >= 0) items.splice(at, 1);
+          if (!i.deleted && i.wrappedDek) items.push({ ...i, wrappedDek: i.wrappedDek });
+        }
+        for (const f of page.folders) {
+          const at = folders.findIndex((x) => x.id === f.id);
+          if (at >= 0) folders.splice(at, 1);
+          if (!f.deleted && f.nameCt) folders.push({ ...f, nameCt: f.nameCt });
+        }
+        cursor = page.cursor;
+        if (!page.hasMore) break;
+      }
+      const attachments = (await api<{ attachments: { id: string; keyVersion: number; wrappedKey: string; metaCt: string }[] }>("GET", `/vaults/${vault.id}/attachments`)).attachments;
+      const { request } = await rotateVaultKey({
+        vaultId: vault.id,
+        meta: vault.meta,
+        keys: vault.keys,
+        items,
+        folders,
+        attachments,
+        members: remaining.map((r) => ({ userId: r.userId, publicKey: fromB64u(r.publicKey!) })),
+        newKeyVersion: Math.max(...vault.keys.keys()) + 1,
+      });
+      await api("POST", `/vaults/${vault.id}/rotate`, request);
+      await reloadVaults();
+      setNotice(`${m.email} was removed and the vault key was replaced.`);
+      await refresh();
+    } catch (err) {
+      setError(`${msg(err)} Access was removed, but key rotation did not finish. Try removing again from the list or reload.`);
+    }
+  }
+
+  if (!members) return null;
+  return (
+    <Card title="Sharing">
+      <ErrorText error={error} />
+      {notice && <p role="status" className="mb-2 text-sm text-ok">{notice}</p>}
+      <ul className="mb-4 space-y-1 text-sm">
+        {members.map((m) => (
+          <li key={m.userId} className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate">
+              {m.email} {m.owner && <span className="text-muted">(owner)</span>}
+            </span>
+            {!m.owner && (
+              <Button variant="ghost" onClick={() => remove(m)}>
+                Remove
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+
+      {found ? (
+        <div className="space-y-3 rounded-md border border-line p-3 text-sm">
+          <p>
+            Share with <strong>{found.email}</strong>. Check this fingerprint with them over another channel:
+          </p>
+          <code className="block break-all">{found.publicKeyFingerprint}</code>
+          <div className="flex gap-2">
+            <Button onClick={confirmShare}>It matches, share</Button>
+            <Button variant="ghost" onClick={() => setFound(null)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={lookup} className="space-y-3">
+          <Field name="email" type="email" label="Colleague's email" required />
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="space-y-1 text-sm">
+              <span className="block font-medium">Access</span>
+              <select value={level} onChange={(e) => setLevel(e.target.value)} className="rounded-md border border-line bg-panel px-3 py-2">
+                {Object.entries(LEVELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-sm">
+              <span className="block font-medium">Expires (optional)</span>
+              <input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} className="rounded-md border border-line bg-panel px-3 py-2" />
+            </label>
+            <Button type="submit">Find</Button>
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
