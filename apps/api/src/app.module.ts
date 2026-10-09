@@ -25,6 +25,8 @@ import { ResourceGuard } from "./rbac/resource.guard";
 import { RolesController } from "./rbac/roles.controller";
 import { HistoryController } from "./vault/history.controller";
 import { ItemsController } from "./vault/items.controller";
+import { ScopesController } from "./vault/scopes.controller";
+import { ScopeService } from "./vault/scopes.service";
 import { TemplatesController } from "./vault/templates.controller";
 import { TrashService } from "./vault/trash.service";
 import { SharingController } from "./vault/sharing.controller";
@@ -34,11 +36,12 @@ import { RegistrationController } from "./registration/registration.controller";
 import { SetupController } from "./setup/setup.controller";
 
 @Module({
-  controllers: [HealthController, AuthzController, AuditController, SetupController, AuthController, MfaController, PasskeysController, EscrowController, SessionsController, RolesController, MeController, VaultsController, ItemsController, HistoryController, TemplatesController, AttachmentsController, NotificationsController, SharingController, TransferController, RegistrationController],
+  controllers: [HealthController, AuthzController, AuditController, SetupController, AuthController, MfaController, PasskeysController, EscrowController, SessionsController, RolesController, MeController, VaultsController, ItemsController, HistoryController, TemplatesController, AttachmentsController, NotificationsController, SharingController, ScopesController, TransferController, RegistrationController],
   providers: [
     { provide: APP_CONFIG, useFactory: () => loadConfig() },
     { provide: APP_GUARD, useClass: OriginGuard },
     PrismaService,
+    ScopeService,
     RedisService,
     AuditService,
     AuditForwarder,

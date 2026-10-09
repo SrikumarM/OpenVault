@@ -47,7 +47,7 @@ export function AutoLockCard({ canAdmin }: { canAdmin: boolean }) {
 
   return (
     <Card title="Auto-lock" icon={Timer}>
-      <p className="mb-4 text-sm text-muted">Locking removes your keys from this tab. You unlock again with your master password or a passkey.</p>
+      <p className="mb-4 text-sm text-muted">Locking removes your keys from this tab. You unlock again with your vault passphrase or a passkey; you stay signed in.</p>
       <div className="space-y-4">
         <label className="block max-w-sm space-y-1.5">
           <span className="text-sm font-medium">Lock the vault after</span>
@@ -92,7 +92,7 @@ export function AutoLockCard({ canAdmin }: { canAdmin: boolean }) {
               ))}
             </select>
           </label>
-          <Field name="password" type="password" label="Confirm with master password (auto-lock limit)" required autoComplete="current-password" />
+          <Field name="password" type="password" label="Confirm with account password (auto-lock limit)" required autoComplete="current-password" />
           <Button type="submit">Save limit</Button>
         </form>
       )}

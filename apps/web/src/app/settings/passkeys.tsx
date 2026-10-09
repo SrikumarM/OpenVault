@@ -5,6 +5,7 @@ import { startRegistration } from "@simplewebauthn/browser";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Button, Card, ErrorText, Field } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { useDialogs } from "@/components/dialogs";
 import { useSession } from "@/lib/session";
 import { createWithPrf, passkeySignInSupported } from "@/lib/webauthn-prf";
 
@@ -21,11 +22,14 @@ async function stepUp(password: string): Promise<void> {
   await api("POST", "/auth/step-up", { authKey: await deriveLoginAuthKey(password, keys.kdfSalt, keys.kdfParams) });
 }
 
-/** Passkeys are a second factor. They prove you hold the device, but they cannot unlock the vault: the master password still does. */
+/** Passkeys are a second factor; with PRF they can also unlock the vault in place of the vault passphrase. */
 export function PasskeysCard() {
   const { account } = useSession();
   const [list, setList] = useState<Passkey[]>([]);
+  const [canPrf, setCanPrf] = useState(false);
+  useEffect(() => setCanPrf(passkeySignInSupported()), []);
   const [error, setError] = useState<string | null>(null);
+  const { prompt: askText } = useDialogs();
   const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => setList((await api<{ passkeys: Passkey[] }>("GET", "/auth/passkeys")).passkeys), []);
@@ -54,7 +58,7 @@ export function PasskeysCard() {
         await api("POST", "/auth/passkeys/register/verify", body);
         setNotice(
           prf
-            ? "Passkey added. It can now sign you in without your master password."
+            ? "Passkey added. It can now sign you in and unlock your vault."
             : "Passkey added as a second factor only: this device does not support signing in with it alone.",
         );
       }
@@ -65,7 +69,7 @@ export function PasskeysCard() {
   }
 
   async function remove(p: Passkey) {
-    const password = prompt(`Re-enter your master password to remove "${p.name}"`);
+    const password = await askText({ title: `Remove "${p.name}"?`, message: "This device can no longer be used to sign in.", label: "Account password", type: "password", confirmLabel: "Remove passkey", destructive: true });
     if (!password) return;
     setError(null);
     try {
@@ -97,14 +101,14 @@ export function PasskeysCard() {
       </ul>
       <form onSubmit={add} className="space-y-3">
         <Field name="name" label="Passkey name" required maxLength={60} placeholder="Laptop" />
-        <Field name="password" type="password" label="Confirm with master password" required autoComplete="current-password" />
-        {passkeySignInSupported() && (
+        <Field name="password" type="password" label="Confirm with account password" required autoComplete="current-password" />
+        {canPrf && (
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" name="signIn" className="mt-1" />
             <span>
-              Let this passkey sign me in without my master password
+              Let this passkey sign me in and unlock my vault
               <span className="block text-xs text-muted">
-                Needs a device PIN or biometric. Anyone who can unlock this device with it can open your vault, so use it only on devices you trust. Sensitive actions still ask for your master password.
+                Needs a device PIN or biometric. Anyone who can unlock this device with it can open your vault, so use it only on devices you trust. Sensitive actions still ask for your account password.
               </span>
             </span>
           </label>

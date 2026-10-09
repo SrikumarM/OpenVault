@@ -584,9 +584,9 @@ Before writing application code, produce: system architecture, threat model, key
 CRUD working is not "done". The project is complete only when all of the following hold.
 
 - [ ] **Security:** threat model and crypto architecture documented; no plaintext vault secrets server-side; recovery documented; secure auth, passkeys, sessions, devices, rate limiting, XSS/CSRF protections, IDOR tests, centralized authorization, security headers
-- [ ] **Vault:** all item types, TOTP, attachments, custom fields, folders, tags, favorites, version history, trash _(done so far: attachments, version history, recycle bin, folders, tags, favorites, expiry, custom fields via templates, passphrase generator)_
+- [ ] **Vault:** all item types, TOTP, attachments, custom fields, folders, tags, favorites, version history, trash _(done so far: attachments, version history, recycle bin, folders, tags, favorites, expiry, custom fields via templates, passphrase generator, all-vaults overview, generator page, three-pane workspace with details and history, in-app dialogs)_
 - [ ] **Sharing:** vault/folder/item/field sharing, key envelopes, invitations, expiry, revocation, audit
-- [ ] **Permissions:** menu/page/resource/action/field levels, explicit deny, inheritance, temporary permissions, roles, teams, user grants, simulator, risk levels, step-up auth _(done so far: database-driven menu, built-in and custom roles, grants, simulator, risk levels, step-up; teams are not built yet)_
+- [ ] **Permissions:** menu/page/resource/action/field levels, explicit deny, inheritance, temporary permissions, roles, teams, user grants, simulator, risk levels, step-up auth _(done so far: database-driven menu, built-in and custom roles, grants, simulator, risk levels, step-up, folder and item sharing with their own keys and expiry; teams are not built yet)_
 - [ ] **Generator:** dedicated menu, secure generation, templates and template permissions, item-creation integration
 - [ ] **Dashboard and Security Center:** statistics, activity, quick actions, security score
 - [ ] **Audit:** complete, secret-free, append-only, searchable, retention, export, log management, audit access audited

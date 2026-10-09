@@ -80,7 +80,7 @@ export default function Audit() {
       <Card>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="text-xs uppercase tracking-wide text-muted">
+            <thead className="text-xs text-muted">
               <tr>
                 <th className="py-2 pr-3 font-semibold">Time</th>
                 <th className="pr-3 font-semibold">Who</th>

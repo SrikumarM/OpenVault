@@ -1,10 +1,11 @@
 "use client";
 
-import { decryptAttachmentContent, decryptAttachmentMeta, encryptAttachment, type AttachmentMeta, type OpenedVault } from "@pm/crypto";
-import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { decryptAttachmentContentWith, decryptAttachmentMetaWith, encryptAttachmentWith, keyringFromVault, vaultKid, type AttachmentMeta, type Keyring, type OpenedVault } from "@pm/crypto";
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
 import { Download, FileLock2, Paperclip, Trash2 } from "lucide-react";
 import { Button, Card, ErrorText } from "@/components/ui";
 import { api, apiBytes, ApiError } from "@/lib/api";
+import { useDialogs } from "@/components/dialogs";
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
@@ -20,19 +21,22 @@ interface Row {
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong");
 
 /** Files are encrypted in the browser with their own key; the server never sees names, types or contents. */
-export function AttachmentsPanel({ vault, itemId }: { vault: OpenedVault; itemId: string }) {
+/** `ring` opens existing files; `write` is the key new files are wrapped with (the item's: a share key inside shared parts). */
+export function AttachmentsPanel({ vault, itemId, ring, write }: { vault: OpenedVault; itemId: string; ring?: Keyring; write?: { key: Uint8Array; kid: string } }) {
+  const keys = useMemo(() => ring ?? keyringFromVault(vault.keys), [ring, vault.keys]);
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { confirm: ask } = useDialogs();
 
   const load = useCallback(async () => {
     const list = (await api<{ attachments: Omit<Row, "meta">[] }>("GET", `/items/${itemId}/attachments`)).attachments;
     setRows(
       await Promise.all(
-        list.map(async (a) => ({ ...a, meta: await decryptAttachmentMeta(vault.keys, a).catch(() => null) })),
+        list.map(async (a) => ({ ...a, meta: await decryptAttachmentMetaWith(keys, a).catch(() => null) })),
       ),
     );
-  }, [itemId, vault.keys]);
+  }, [itemId, keys]);
 
   useEffect(() => {
     load().catch(() => setError("Could not load attachments"));
@@ -46,11 +50,12 @@ export function AttachmentsPanel({ vault, itemId }: { vault: OpenedVault; itemId
     if (file.size > MAX_BYTES) return setError("Files can be at most 5 MB");
     setBusy(true);
     try {
-      const keyVersion = Math.max(...vault.keys.keys());
+      const latest = Math.max(...vault.keys.keys());
+      const w = write ?? { key: vault.keys.get(latest)!, kid: vaultKid(latest) };
       const id = crypto.randomUUID();
       const data = new Uint8Array(await file.arrayBuffer());
-      const enc = await encryptAttachment(vault.keys.get(keyVersion)!, keyVersion, id, data, { name: file.name, type: file.type || "application/octet-stream", size: file.size });
-      await api("POST", `/items/${itemId}/attachments`, { id, metaCt: enc.metaCt, wrappedKey: enc.wrappedKey, keyVersion, size: enc.content.length });
+      const enc = await encryptAttachmentWith(w.key, w.kid, id, data, { name: file.name, type: file.type || "application/octet-stream", size: file.size });
+      await api("POST", `/items/${itemId}/attachments`, { id, metaCt: enc.metaCt, wrappedKey: enc.wrappedKey, keyVersion: enc.keyVersion, size: enc.content.length });
       try {
         await apiBytes("PUT", `/attachments/${id}/content`, enc.content);
       } catch (err) {
@@ -69,7 +74,7 @@ export function AttachmentsPanel({ vault, itemId }: { vault: OpenedVault; itemId
     setError(null);
     try {
       const bytes = await apiBytes("GET", `/attachments/${r.id}/content`);
-      const plain = await decryptAttachmentContent(vault.keys, r, bytes!);
+      const plain = await decryptAttachmentContentWith(keys, r, bytes!);
       const url = URL.createObjectURL(new Blob([plain as BlobPart], { type: "application/octet-stream" }));
       const a = document.createElement("a");
       a.href = url;
@@ -82,7 +87,7 @@ export function AttachmentsPanel({ vault, itemId }: { vault: OpenedVault; itemId
   }
 
   async function remove(r: Row) {
-    if (!confirm(`Delete "${r.meta?.name ?? "attachment"}"?`)) return;
+    if (!(await ask({ title: `Delete "${r.meta?.name ?? "attachment"}"?`, message: "The encrypted file is removed from the server.", confirmLabel: "Delete", destructive: true }))) return;
     try {
       await api("DELETE", `/attachments/${r.id}`);
       await load();

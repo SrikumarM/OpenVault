@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Share2 } from "lucide-react";
 import { Avatar, Badge, Button, Card, ErrorText, Field, Notice, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { useDialogs } from "@/components/dialogs";
 import { useSession } from "@/lib/session";
 
 interface Member {
@@ -32,7 +33,8 @@ const LEVELS: Record<string, { label: string; permissions: string[] }> = {
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong");
 
-export function SharePanel({ vault }: { vault: OpenedVault }) {
+/** Who can open the vault, and adding or removing people. `bare` leaves out the card frame (inside a dialog). */
+export function SharePanel({ vault, bare = false }: { vault: OpenedVault; bare?: boolean }) {
   const { account, reloadVaults } = useSession();
   const [members, setMembers] = useState<Member[] | null>(null);
   const [found, setFound] = useState<Found | null>(null);
@@ -40,6 +42,7 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
   const [expires, setExpires] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const { confirm: ask } = useDialogs();
 
   const refresh = useCallback(async () => {
     try {
@@ -89,7 +92,7 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
 
   /** Remove the member, then replace the vault key so their copy of it stops being useful for new data. */
   async function remove(m: Member) {
-    if (!account || !confirm(`Remove ${m.email}? They keep anything they already saw, but lose access to new data.`)) return;
+    if (!account || !(await ask({ title: `Remove ${m.email}?`, message: "They keep anything they already saw, but lose access to new data. The vault key is replaced right after.", confirmLabel: "Remove", destructive: true }))) return;
     setError(null);
     try {
       await api("DELETE", `/vaults/${vault.id}/members/${m.userId}`);
@@ -131,6 +134,8 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
         binnedFolders: { id: string; revision: number; nameCt: string }[];
       }>("GET", `/vaults/${vault.id}/rotation-extras`);
       folders.push(...extras.binnedFolders);
+      // Shared folders and items keep their own keys; only those directly under the vault key are re-wrapped.
+      const { scopes } = await api<{ scopes: { id: string; keyVersion: number; parentWrap: string }[] }>("GET", `/vaults/${vault.id}/scopes`);
       const { request } = await rotateVaultKey({
         vaultId: vault.id,
         meta: vault.meta,
@@ -142,6 +147,7 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
         versions: extras.versions,
         members: remaining.map((r) => ({ userId: r.userId, publicKey: fromB64u(r.publicKey!) })),
         newKeyVersion: Math.max(...vault.keys.keys()) + 1,
+        scopeKeys: scopes,
       });
       await api("POST", `/vaults/${vault.id}/rotate`, request);
       await reloadVaults();
@@ -152,9 +158,9 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
     }
   }
 
-  if (!members) return null;
-  return (
-    <Card title="Sharing" icon={Share2}>
+  if (!members) return bare ? <p className="text-sm text-muted">Loading…</p> : null;
+  const body = (
+    <>
       <ErrorText error={error} />
       {notice && <Notice tone="ok" className="mb-3">{notice}</Notice>}
       <ul className="mb-4 divide-y divide-line text-sm">
@@ -210,6 +216,12 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
           </div>
         </form>
       )}
+    </>
+  );
+  if (bare) return <div className="space-y-1">{body}</div>;
+  return (
+    <Card title="Sharing" icon={Share2}>
+      {body}
     </Card>
   );
 }

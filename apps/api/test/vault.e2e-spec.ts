@@ -218,14 +218,15 @@ describe("vaults, items, folders, sync", () => {
   describe("folders", () => {
     it("refuses a folder from another vault, deleting a non-empty folder, and cycles", async () => {
       const alice = await userSession("alice@example.com");
+      const bob = await userSession("bob@example.com");
       const v1 = await newVault(alice);
-      const v2 = await newVault(alice);
+      const v2 = await newVault(bob); // everyone has one vault: the "other vault" belongs to someone else
       const f1 = randomUUID();
       const f2 = randomUUID();
       const foreign = randomUUID();
       await as(alice).write("post", `/vaults/${v1}/folders`).send({ id: f1, nameCt: rnd(30) }).expect(201);
       await as(alice).write("post", `/vaults/${v1}/folders`).send({ id: f2, parentId: f1, nameCt: rnd(30) }).expect(201);
-      await as(alice).write("post", `/vaults/${v2}/folders`).send({ id: foreign, nameCt: rnd(30) }).expect(201);
+      await as(bob).write("post", `/vaults/${v2}/folders`).send({ id: foreign, nameCt: rnd(30) }).expect(201);
 
       // an item may not point at a folder in a different vault
       await as(alice).write("post", `/vaults/${v1}/items`).send(itemBody({ folderId: foreign })).expect(404);

@@ -27,7 +27,6 @@ services:
       ITEM_HISTORY_MAX: ${ITEM_HISTORY_MAX:-10}
       TRASH_RETENTION_DAYS: ${TRASH_RETENTION_DAYS:-30}
       SESSION_IDLE_TIMEOUT_MINUTES: ${SESSION_IDLE_TIMEOUT_MINUTES:-60}
-      MAX_VAULTS_PER_USER: ${MAX_VAULTS_PER_USER:-50}
     networks: [pm-net]
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]

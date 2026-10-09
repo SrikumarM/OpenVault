@@ -76,11 +76,11 @@ Re-review at each phase boundary and before release. Findings are tracked in `SE
 - **The limit is advisory against a modified client.** The organization cap is enforced by the official web app; someone running a patched client can ignore it for their own keys. The server-side idle timeout cannot be skipped.
 - **Session list.** It shows the user-agent and IP recorded at sign-in, which are self-reported by the browser; they help a person recognise a session and are not an identity check.
 
-## Several vaults
+## One vault per person
 
-- **Each vault has its own random key**, so compromising or sharing one reveals nothing about another. Removing someone from one vault rotates only that vault's key.
-- **Deleting a vault is permanent and immediate.** There is no recycle bin for vaults themselves (items inside have one, but it goes with the vault). The server requires the owner and a password confirmation within the last five minutes; the web app also asks for the vault name. Back up with an encrypted export first. Backups of the database (see BACKUP-RECOVERY.md) are the only way back.
-- **Names are encrypted.** The server sees how many vaults exist, who can open each and when they change, never their names.
+- **Everyone owns exactly one vault, with its own random key.** Other people's data reaches you only through sharing (a whole vault, a folder or an item), each with its own key.
+- **A vault cannot be deleted on its own**; it goes with its account. Items and folders have a recycle bin.
+- **Names are encrypted.** The server sees how many items and folders exist, who can open which shared part and when they change, never their names.
 
 ## Roles
 
@@ -88,3 +88,14 @@ Re-review at each phase boundary and before release. Findings are tracked in `SE
 - **Privilege ladders are closed.** A role editor cannot give what they lack, cannot give themselves roles, and cannot change built-in roles; every change needs a fresh password confirmation and is audited.
 - **A compromised administrator account can still do harm within its permissions**, for example give someone the Auditor role to read the audit log, or remove people. Critical permissions (role changes, escrow, plaintext export, registration) stay with owners unless granted one by one, and the audit log records each change.
 - **The menu can be wrong for up to a minute** after a role changes (it is refreshed every minute and on focus). The server decides every request, so a stale menu never grants access; it only shows a button that then fails, or hides one that would work.
+
+## Two secrets
+
+- **A stolen account password alone does not open the vault.** It signs in (with 2-step) but cannot unwrap the Account Key; the passphrase never reaches the server. With a stolen database, offline guessing targets the passphrase, so its strength matters most.
+- **Step-up still uses the account password**, because only it can be checked by the server. Someone at an unlocked, signed-in browser who knows the account password could change the passphrase; they could already read everything there.
+
+## Folder and item shares
+
+- **Recipients hold only the key of what was shared.** Nested shared parts are reachable through their parent; nothing else in the vault can be decrypted with what they have, whatever the server does.
+- **Revoking replaces the key** of the shared part. What the person already saw cannot be taken back.
+- **A malicious server could still withhold or roll back ciphertext**, as for vaults; it cannot read it or redirect a share, because envelopes are sealed after a fingerprint check in the browser.

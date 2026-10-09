@@ -37,6 +37,7 @@ import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { randomUUID } from "node:crypto";
 import { folderDto, itemDto, unb64 } from "./mappers";
+import { ScopeService } from "./scopes.service";
 import { effectiveTemplate, existing, subtreeFolderIds, templateMismatch } from "./template-rules";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
@@ -60,6 +61,7 @@ export class ItemsController {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly scopes: ScopeService,
   ) {}
 
   /** A folder reference must point at a live folder in the same vault (never another vault's). */
@@ -80,6 +82,7 @@ export class ItemsController {
     await this.assertFolder(vaultId, body.folderId);
     // The item must use the template that applies where it is created, so a folder always holds one kind of item.
     if ((await effectiveTemplate(this.prisma, vaultId, body.folderId)) !== body.templateId) throw templateMismatch();
+    await this.scopes.assertItemKey(vaultId, body.folderId, body.id, unb64(body.wrappedDek));
     try {
       const item = await this.prisma.$transaction(async (tx) => {
         const seq = await nextSeq(tx, vaultId);
@@ -130,7 +133,9 @@ export class ItemsController {
       await this.access.require(userId, item.vaultId, "item.update", { folderId: body.folderId, itemId: id });
       await this.assertFolder(item.vaultId, body.folderId);
       if ((await effectiveTemplate(this.prisma, item.vaultId, body.folderId)) !== item.templateId) throw templateMismatch();
+      await this.scopes.assertSameScope(item.vaultId, item.folderId, body.folderId ?? null);
     }
+    await this.scopes.assertItemKey(item.vaultId, body.folderId !== undefined ? body.folderId : item.folderId, id, unb64(body.wrappedDek));
 
     const result = await this.prisma.$transaction(async (tx) => {
       const seq = await nextSeq(tx, item.vaultId);
@@ -221,6 +226,7 @@ export class ItemsController {
     const userId = req.session.userId;
     await this.access.require(userId, vaultId, "folder.create", { folderId: body.parentId });
     await this.assertFolder(vaultId, body.parentId);
+    await this.scopes.assertFolderKey(vaultId, body.id, body.parentId, unb64(body.nameCt));
     try {
       const folder = await this.prisma.$transaction(async (tx) => {
         const seq = await nextSeq(tx, vaultId);
@@ -252,6 +258,8 @@ export class ItemsController {
       await this.assertFolder(folder.vaultId, body.parentId);
       await this.assertNoCycle(folder.vaultId, id, body.parentId);
     }
+    if (body.parentId !== undefined && body.parentId !== folder.parentId) await this.scopes.assertFolderMove(folder.vaultId, id, folder.parentId, body.parentId);
+    await this.scopes.assertFolderKey(folder.vaultId, id, body.parentId !== undefined ? body.parentId : folder.parentId, unb64(body.nameCt));
     // Moving a folder that has no template of its own changes the template its items fall under; only allowed if that is the same one.
     if (body.parentId !== undefined && body.parentId !== folder.parentId && !folder.templateId) {
       const ids = await subtreeFolderIds(this.prisma, folder.vaultId, id);

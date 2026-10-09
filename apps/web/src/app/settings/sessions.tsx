@@ -122,7 +122,7 @@ export function SessionsCard() {
       {others > 0 && (
         <form onSubmit={endOthers} className="mt-4 space-y-3 border-t border-line pt-4">
           <p className="text-sm text-muted">Lost a device, or signed in somewhere you should not have? End every other session at once.</p>
-          <Field name="password" type="password" label="Confirm with master password to end other sessions" required autoComplete="current-password" />
+          <Field name="password" type="password" label="Confirm with account password to end other sessions" required autoComplete="current-password" />
           <Button type="submit" variant="danger">
             End all other sessions
           </Button>

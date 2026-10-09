@@ -15,15 +15,17 @@ import { useEffect, useState } from "react";
 import { StrengthMeter } from "@/components/strength-meter";
 import { Button, inputClass } from "@/components/ui";
 
-interface Settings {
+export interface GeneratorSettings {
   mode: "password" | "passphrase";
   password: GeneratorOptions;
   passphrase: PassphraseOptions;
 }
-const DEFAULTS: Settings = { mode: "password", password: DEFAULT_GENERATOR, passphrase: DEFAULT_PASSPHRASE };
+type Settings = GeneratorSettings;
+export const GENERATOR_DEFAULTS: Settings = { mode: "password", password: DEFAULT_GENERATOR, passphrase: DEFAULT_PASSPHRASE };
 const KEY = "pm.generator";
 
-function load(): Settings {
+/** Generator options remembered on this device. */
+export function loadGenerator(): Settings {
   try {
     const raw = window.localStorage.getItem(KEY);
     if (raw) {
@@ -33,10 +35,18 @@ function load(): Settings {
   } catch {
     /* storage unavailable: defaults are fine */
   }
-  return DEFAULTS;
+  return GENERATOR_DEFAULTS;
 }
 
-function make(s: Settings): { value: string; bits: number } {
+export function saveGenerator(s: Settings): void {
+  try {
+    window.localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function makeSecret(s: Settings): { value: string; bits: number } {
   try {
     return s.mode === "passphrase"
       ? { value: generatePassphrase(s.passphrase), bits: passphraseEntropyBits(s.passphrase) }
@@ -66,22 +76,18 @@ export function PasswordField({
   /** Hide the characters until the eye is toggled (used for secret template fields). */
   masked?: boolean;
 }) {
-  const [settings, setSettings] = useState<Settings>(DEFAULTS);
+  const [settings, setSettings] = useState<Settings>(GENERATOR_DEFAULTS);
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(!masked);
   const [bits, setBits] = useState<number | undefined>();
-  useEffect(() => setSettings(load()), []);
+  useEffect(() => setSettings(loadGenerator()), []);
 
   function save(next: Settings) {
     setSettings(next);
-    try {
-      window.localStorage.setItem(KEY, JSON.stringify(next));
-    } catch {
-      /* ignore */
-    }
+    saveGenerator(next);
   }
   function generate(s = settings) {
-    const g = make(s);
+    const g = makeSecret(s);
     onChange(g.value);
     setBits(g.bits);
     setShown(true);
@@ -143,7 +149,7 @@ export function PasswordField({
                   save(next);
                   generate(next);
                 }}
-                className={`rounded-md px-3 py-1 text-xs font-medium capitalize transition ${settings.mode === m ? "bg-brand-gradient text-white" : "text-muted hover:text-brand"}`}
+                className={`rounded-md px-3 py-1 text-xs font-medium capitalize transition ${settings.mode === m ? "bg-brand text-on-brand" : "text-muted hover:text-brand"}`}
               >
                 {m}
               </button>

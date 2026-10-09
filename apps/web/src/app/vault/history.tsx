@@ -1,10 +1,11 @@
 "use client";
 
-import { decryptItem, type OpenedVault, type TemplateDef } from "@pm/crypto";
+import { decryptItemWith, keyringFromVault, type Keyring, type OpenedVault, type TemplateDef } from "@pm/crypto";
 import { Eye, EyeOff, History, RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, ErrorText } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { useDialogs } from "@/components/dialogs";
 import { isSecret, type LoginData } from "@/lib/items";
 
 interface Version {
@@ -56,18 +57,25 @@ export function HistoryPanel({
   current,
   template,
   onRestore,
+  bare = false,
+  ring,
 }: {
   vault: OpenedVault;
   itemId: string;
   current: LoginData;
   template?: TemplateDef | null;
   onRestore: (data: LoginData) => Promise<void>;
+  /** Without the card frame, for a tab that already has a heading. */
+  bare?: boolean;
+  /** Keys to open versions with; defaults to the vault keys (shared folders bring their own). */
+  ring?: Keyring;
 }) {
   const [rows, setRows] = useState<Decoded[] | null>(null);
   const [allowed, setAllowed] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [shown, setShown] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const { confirm: ask } = useDialogs();
 
   const load = useCallback(async () => {
     try {
@@ -76,7 +84,7 @@ export function HistoryPanel({
         await Promise.all(
           res.versions.map(async (v) => ({
             v,
-            data: await decryptItem<LoginData>(vault.keys, { id: itemId, revision: v.revision, keyVersion: v.keyVersion, wrappedDek: v.wrappedDek, payloadCt: v.payloadCt }).catch(() => null),
+            data: await decryptItemWith<LoginData>(ring ?? keyringFromVault(vault.keys), { id: itemId, revision: v.revision, wrappedDek: v.wrappedDek, payloadCt: v.payloadCt }).catch(() => null),
           })),
         ),
       );
@@ -84,7 +92,7 @@ export function HistoryPanel({
       if (e instanceof ApiError && e.status === 403) setAllowed(false); // this member may not see history
       else setError("Could not load the history");
     }
-  }, [itemId, vault.keys]);
+  }, [itemId, vault.keys, ring]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -104,8 +112,18 @@ export function HistoryPanel({
     }
   }
 
+  async function removeOne(v: Version) {
+    if (!(await ask({ title: `Delete version ${v.revision}?`, message: "Only this earlier version is removed; the item and its other versions stay.", confirmLabel: "Delete version", destructive: true }))) return;
+    try {
+      await api("DELETE", `/items/${itemId}/versions/${v.id}`);
+      await load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Could not delete that version");
+    }
+  }
+
   async function clear() {
-    if (!confirm("Delete all earlier versions of this item? This cannot be undone.")) return;
+    if (!(await ask({ title: "Clear the history?", message: "All earlier versions of this item are deleted. This cannot be undone.", confirmLabel: "Clear history", destructive: true }))) return;
     try {
       await api("DELETE", `/items/${itemId}/versions`);
       await load();
@@ -123,18 +141,14 @@ export function HistoryPanel({
       return n;
     });
 
-  return (
-    <Card
-      title="History"
-      icon={History}
-      action={
-        rows && rows.length > 0 ? (
-          <Button type="button" variant="ghost" size="sm" icon={Trash2} onClick={clear}>
-            Clear history
-          </Button>
-        ) : undefined
-      }
-    >
+  const action =
+    rows && rows.length > 0 ? (
+      <Button type="button" variant="ghost" size="sm" icon={Trash2} onClick={clear}>
+        Clear history
+      </Button>
+    ) : undefined;
+  const body = (
+    <>
       <ErrorText error={error} />
       {rows === null ? (
         <p className="text-sm text-muted">Loading…</p>
@@ -151,11 +165,22 @@ export function HistoryPanel({
                     {new Date(v.createdAt).toLocaleString()}
                     <Badge tone="neutral">version {v.revision}</Badge>
                   </p>
-                  {data && (
-                    <Button type="button" variant="soft" size="sm" icon={RotateCcw} disabled={busy || changed.length === 0} onClick={() => restore(data)}>
-                      Restore this version
-                    </Button>
-                  )}
+                  <span className="flex gap-1.5">
+                    {data && (
+                      <Button type="button" variant="soft" size="sm" icon={RotateCcw} disabled={busy || changed.length === 0} onClick={() => restore(data)}>
+                        Restore this version
+                      </Button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Delete version ${v.revision}`}
+                      title="Delete this version"
+                      onClick={() => void removeOne(v)}
+                      className="grid h-7 w-7 place-items-center rounded-md text-muted hover:bg-danger-soft hover:text-danger"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                    </button>
+                  </span>
                 </div>
                 {!data ? (
                   <p className="mt-2 text-danger">This version could not be decrypted.</p>
@@ -185,6 +210,18 @@ export function HistoryPanel({
           })}
         </ol>
       )}
+    </>
+  );
+  if (bare)
+    return (
+      <div className="space-y-3">
+        {action && <div className="flex justify-end">{action}</div>}
+        {body}
+      </div>
+    );
+  return (
+    <Card title="History" icon={History} action={action}>
+      {body}
     </Card>
   );
 }

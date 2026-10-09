@@ -59,6 +59,8 @@ export interface AutoLock {
   warning: number | null;
   /** Counts as activity: resets the idle timer and dismisses the warning. */
   stay(): void;
+  /** When the vault will lock if nothing happens (epoch ms), or null when it never locks by itself. Read it on a timer. */
+  lockAt(): number | null;
 }
 
 /** Idle and background locking. The keys live only in this tab's memory, so locking is a browser-side decision. */
@@ -141,5 +143,10 @@ export function useAutoLock(unlocked: boolean, lock: () => void): AutoLock {
     };
   }, [unlocked, lock]);
 
-  return { prefs, setPrefs, policyMax, reloadPolicy, warning, stay };
+  const lockAt = useCallback(() => {
+    const m = effectiveMinutes(prefsRef.current, policyRef.current);
+    return unlocked && m > 0 ? last.current + m * 60_000 : null;
+  }, [unlocked]);
+
+  return { prefs, setPrefs, policyMax, reloadPolicy, warning, stay, lockAt };
 }

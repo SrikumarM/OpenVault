@@ -24,12 +24,12 @@ export function Button({
       {...p}
       disabled={disabled || loading}
       className={clsx(
-        "inline-flex select-none items-center justify-center gap-1.5 rounded-lg font-medium transition duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50",
+        "inline-flex select-none items-center justify-center gap-1.5 rounded-lg font-semibold transition duration-150 disabled:pointer-events-none disabled:opacity-50",
         size === "md" ? "px-3.5 py-2 text-sm" : "px-2.5 py-1.5 text-xs",
-        variant === "primary" && "bg-brand-gradient text-white shadow-glow hover:brightness-110 hover:shadow-lift",
-        variant === "soft" && "bg-brand-soft text-brand hover:bg-brand/20",
-        variant === "ghost" && "border border-line bg-panel text-ink shadow-sm hover:border-brand/40 hover:bg-brand-soft hover:text-brand",
-        variant === "danger" && "bg-danger text-white shadow-sm hover:brightness-110",
+        variant === "primary" && "bg-brand text-on-brand hover:bg-brand-2",
+        variant === "soft" && "bg-brand-soft text-brand hover:bg-brand/15",
+        variant === "ghost" && "border border-line bg-panel text-ink hover:border-ink/25 hover:bg-raised",
+        variant === "danger" && "bg-danger text-white hover:brightness-110",
         className,
       )}
     >
@@ -72,12 +72,12 @@ export function Card({
   className?: string;
 }) {
   return (
-    <section className={clsx("animate-fade-up rounded-2xl border border-line bg-panel p-5 shadow-card", className)}>
+    <section className={clsx("rounded-2xl border border-line bg-panel p-5", className)}>
       {(title || action) && (
         <div className="mb-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             {Icon && (
-              <span className="grid h-8 w-8 place-items-center rounded-lg bg-brand-soft text-brand">
+              <span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-soft text-brand">
                 <Icon className="h-4 w-4" aria-hidden />
               </span>
             )}
@@ -129,16 +129,8 @@ export const Badge = ({ tone = "neutral", children }: { tone?: keyof typeof badg
   <span className={clsx("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium", badgeTones[tone])}>{children}</span>
 );
 
-const AVATAR_GRADIENTS = [
-  "from-indigo-500 to-violet-500",
-  "from-fuchsia-500 to-pink-500",
-  "from-cyan-500 to-blue-500",
-  "from-emerald-500 to-teal-500",
-  "from-amber-500 to-orange-500",
-  "from-rose-500 to-red-500",
-  "from-sky-500 to-indigo-500",
-  "from-lime-500 to-emerald-500",
-];
+// Quiet, distinguishable tints (not a rainbow): the letter carries the identity, the tone only separates neighbours.
+const AVATAR_TONES = ["bg-brand-soft text-brand", "bg-info-soft text-info", "bg-warn-soft text-warn", "bg-raised text-ink ring-1 ring-line", "bg-ok-soft text-ok", "bg-danger-soft text-danger"];
 
 /** A colored letter tile. The color is derived from the name so the same item always looks the same. */
 export function Avatar({ name, size = "md" }: { name: string; size?: "sm" | "md" | "lg" }) {
@@ -149,8 +141,8 @@ export function Avatar({ name, size = "md" }: { name: string; size?: "sm" | "md"
     <span
       aria-hidden
       className={clsx(
-        "grid shrink-0 place-items-center rounded-xl bg-gradient-to-br font-semibold text-white shadow-sm",
-        AVATAR_GRADIENTS[h % AVATAR_GRADIENTS.length],
+        "grid shrink-0 place-items-center rounded-lg font-bold",
+        AVATAR_TONES[h % AVATAR_TONES.length],
         size === "sm" && "h-8 w-8 text-sm",
         size === "md" && "h-10 w-10 text-base",
         size === "lg" && "h-14 w-14 text-xl",
@@ -177,9 +169,9 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
 
 export function EmptyState({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children?: ReactNode }) {
   return (
-    <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-line bg-panel/60 px-6 py-12 text-center">
-      <span className="grid h-14 w-14 place-items-center rounded-2xl bg-brand-soft-gradient text-brand">
-        <Icon className="h-7 w-7" aria-hidden />
+    <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-line px-6 py-12 text-center">
+      <span className="grid h-11 w-11 place-items-center rounded-xl bg-brand-soft text-brand">
+        <Icon className="h-5 w-5" aria-hidden />
       </span>
       <p className="font-semibold">{title}</p>
       {children && <div className="max-w-sm text-sm text-muted">{children}</div>}
@@ -199,7 +191,7 @@ export function TabStrip<T extends string>({ label, tabs, value, onChange }: { l
           aria-selected={value === k}
           onClick={() => onChange(k)}
           className={clsx(
-            "-mb-px inline-flex items-center gap-1.5 border-b-[2.5px] px-3.5 py-2 text-[13px] font-semibold transition",
+            "-mb-px inline-flex items-center gap-1.5 border-b-[3px] px-3 py-2 text-[13px] font-semibold transition",
             value === k ? "border-brand text-ink" : "border-transparent text-muted hover:text-ink",
           )}
         >
@@ -213,7 +205,7 @@ export function TabStrip<T extends string>({ label, tabs, value, onChange }: { l
 /** A figure with a tinted icon tile, for overview screens. */
 export function StatCard({ label, value, detail, icon: Icon, tone = "brand" }: { label: string; value: ReactNode; detail?: string; icon: LucideIcon; tone?: keyof typeof badgeTones }) {
   return (
-    <div className="flex items-start justify-between gap-3 rounded-2xl border border-line bg-panel p-4 shadow-card">
+    <div className="flex items-start justify-between gap-3 rounded-2xl border border-line bg-panel p-4">
       <div className="min-w-0">
         <p className="text-xs font-semibold text-muted">{label}</p>
         <p className="mt-1 text-2xl font-bold tabular-nums tracking-tight">{value}</p>

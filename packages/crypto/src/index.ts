@@ -8,3 +8,4 @@ export * from "./generator";
 export * from "./template";
 export * from "./vault";
 export * from "./portable";
+export * from "./scope";

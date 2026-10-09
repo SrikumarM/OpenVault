@@ -25,7 +25,6 @@ const schema = z
     /** A session that has not been used for this many minutes is ended (0 = only the 12 hour limit applies). */
     SESSION_IDLE_TIMEOUT_MINUTES: z.coerce.number().int().min(0).max(1440).default(60),
     /** How many vaults one person can own. */
-    MAX_VAULTS_PER_USER: z.coerce.number().int().min(1).max(1000).default(50),
     /** How many earlier versions of an item to keep (0 turns history off). */
     ITEM_HISTORY_MAX: z.coerce.number().int().min(0).max(100).default(10),
     /** Days a deleted item stays in the recycle bin before it is erased for good (0 keeps it until someone empties the bin). */

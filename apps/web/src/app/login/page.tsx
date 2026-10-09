@@ -10,11 +10,15 @@ import { useSession } from "@/lib/session";
 
 export default function Login() {
   const router = useRouter();
-  const { status, email, login, loginWithPasskey, signInWithPasskey, unlock, logout } = useSession();
+  const { status, email, login, loginWithPasskey, signInWithPasskey, unlock, logout, separatePassphrase } = useSession();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [needCode, setNeedCode] = useState(false);
   const [methods, setMethods] = useState<string[]>([]);
+  // Asked after the first render: the server cannot know what this browser supports, and a different first render
+  // would not match the server's HTML.
+  const [canPasskey, setCanPasskey] = useState(false);
+  useEffect(() => setCanPasskey(passkeySignInSupported()), []);
 
   useEffect(() => {
     if (status === "unlocked") router.replace("/vault");
@@ -35,8 +39,9 @@ export default function Login() {
         return;
       }
       if (err instanceof ApiError && err.code === "INVALID_CODE") return setError("Invalid verification code");
+      if (status === "locked") return setError(separatePassphrase ? "Wrong vault passphrase" : "Wrong account password");
       // One message for every failure, so the form never reveals which part was wrong.
-      setError("Invalid email or master password");
+      setError("Invalid email or account password");
     } finally {
       setBusy(false);
     }
@@ -65,7 +70,7 @@ export default function Login() {
     try {
       await signInWithPasskey(who);
     } catch {
-      setError("That passkey could not sign you in. Use your master password instead.");
+      setError("That passkey could not sign you in. Use your account password instead.");
     } finally {
       setBusy(false);
     }
@@ -75,13 +80,21 @@ export default function Login() {
   return (
     <Centered>
       <Card title={locked ? "Vault locked" : "Sign in"}>
+        {locked && separatePassphrase && <p className="-mt-2 mb-3 text-sm text-muted">You are signed in. Enter your vault passphrase to open your data.</p>}
         <form onSubmit={submit} className="space-y-3">
           {locked ? (
             <p className="text-sm text-muted">{email}</p>
           ) : (
             <Field name="email" type="email" label="Email" required autoComplete="username" />
           )}
-          <Field name="password" type="password" label="Master password" required autoComplete="current-password" autoFocus={locked} />
+          <Field
+            name="password"
+            type="password"
+            label={locked && separatePassphrase ? "Vault passphrase" : "Account password"}
+            required
+            autoComplete={locked && separatePassphrase ? "off" : "current-password"}
+            autoFocus={locked}
+          />
           {needCode && !locked && methods.includes("totp") && (
             <Field name="totp" label="Verification code" required autoFocus autoComplete="one-time-code" hint="From your authenticator app, or a backup code." />
           )}
@@ -94,13 +107,13 @@ export default function Login() {
               Use a passkey
             </Button>
           )}
-          {passkeySignInSupported() && (
+          {canPasskey && (
             <Button type="button" variant="ghost" className="w-full" disabled={busy} onClick={passkeyOnly}>
               {locked ? "Unlock with a passkey" : "Sign in with a passkey"}
             </Button>
           )}
           <Link href="/recover" className="block text-center text-sm font-medium text-brand hover:underline">
-            Forgot your master password?
+            Forgot your password or passphrase?
           </Link>
           {locked && (
             <Button type="button" variant="ghost" className="w-full" onClick={logout}>

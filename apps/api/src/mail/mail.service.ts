@@ -23,7 +23,9 @@ const BATCH = 50;
 const SUBJECTS: Record<string, string> = {
   "share.received": "A vault was shared with you",
   "share.removed": "A vault was unshared from you",
-  "security.password_changed": "Your master password was changed",
+  "share.scope_received": "A folder or item was shared with you",
+  "security.password_changed": "Your account password was changed",
+  "security.passphrase_changed": "Your vault passphrase was changed",
   "security.recovered": "Your account was recovered with a Recovery Key",
   "security.mfa_enabled": "Two-step verification was turned on",
   "security.mfa_disabled": "Two-step verification was turned off",

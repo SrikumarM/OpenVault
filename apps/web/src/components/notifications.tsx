@@ -14,7 +14,9 @@ interface Note {
 const TEXT: Record<string, string> = {
   "share.received": "A vault was shared with you",
   "share.removed": "Your access to a vault was removed",
-  "security.password_changed": "Your master password was changed",
+  "share.scope_received": "A folder or item was shared with you",
+  "security.password_changed": "Your account password was changed",
+  "security.passphrase_changed": "Your vault passphrase was changed",
   "security.recovered": "Your account was recovered with the Recovery Key",
   "security.mfa_enabled": "Two-step verification was turned on",
   "security.mfa_disabled": "Two-step verification was turned off",

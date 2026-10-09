@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
+import { BadRequestException } from "@nestjs/common";
 import { hash } from "@node-rs/argon2";
 import type { KeyMaterial } from "@pm/validation";
+import { Prisma } from "@prisma/client";
 
 export const unb64 = (s: string): Buffer => Buffer.from(s, "base64url");
 
@@ -12,6 +14,7 @@ export async function keyColumns(body: KeyMaterial) {
   return {
     kdfSalt: unb64(body.kdfSalt),
     kdfParams: body.kdfParams,
+    ...vaultKdfColumns(body),
     authHash: await hash(body.authKey),
     wrappedAccountKey: unb64(body.wrappedAccountKey),
     recoveryEnvelope: unb64(body.recoveryEnvelope),
@@ -20,6 +23,12 @@ export async function keyColumns(body: KeyMaterial) {
     publicKeyFingerprint: body.publicKeyFingerprint,
     wrappedPrivateKey: unb64(body.wrappedPrivateKey),
   };
+}
+
+/** The separate vault passphrase's salt and cost: both or neither (neither means the account password unlocks). */
+export function vaultKdfColumns(body: { vaultKdfSalt?: string; vaultKdfParams?: unknown }) {
+  if (!!body.vaultKdfSalt !== !!body.vaultKdfParams) throw new BadRequestException({ code: "VALIDATION_FAILED", message: "vaultKdfSalt and vaultKdfParams go together" });
+  return body.vaultKdfSalt ? { vaultKdfSalt: unb64(body.vaultKdfSalt), vaultKdfParams: body.vaultKdfParams as object } : { vaultKdfSalt: null, vaultKdfParams: Prisma.DbNull };
 }
 
 /** One-time invitation / activation token. Only its SHA-256 is stored. */

@@ -5,7 +5,9 @@ import {
   DEFAULT_KDF,
   createAccount,
   deriveLoginAuthKey,
+  newAccountPassword,
   recoverAccountKey,
+  rewrapForNewPassphrase,
   recoveryAuthKeyFor,
   rewrapForNewPassword,
   sealOrgName,
@@ -251,6 +253,55 @@ describe("user lifecycle: registration methods, step-up, password change, recove
       const unlocked = await unlockAccount(newPw, login2.body.keys);
       expect(Buffer.from(unlocked.accountKey).equals(Buffer.from(acct.unlocked.accountKey))).toBe(true);
       await expect(unlockAccount(oldPw, login2.body.keys)).rejects.toThrow();
+    }, 60_000);
+  });
+
+  describe("account password and vault passphrase (real client crypto)", () => {
+    const email = "owner@example.com";
+
+    it("a new account with a passphrase: the password signs in, only the passphrase unlocks", async () => {
+      const acct = await createAccount("account pw 1", DEFAULT_KDF, "vault passphrase 1");
+      await post("/setup").send({ email, orgNameCt: await sealOrgName(acct.unlocked.accountKey, "Home"), ...acct.material }).expect(201);
+      const res = await post("/auth/login").send({ email, authKey: acct.material.authKey }).expect(200);
+      expect(res.body.keys.vaultKdfSalt).toBe(acct.material.vaultKdfSalt);
+      await expect(unlockAccount("account pw 1", res.body.keys)).rejects.toThrow();
+      expect(Buffer.from((await unlockAccount("vault passphrase 1", res.body.keys)).accountKey).equals(Buffer.from(acct.unlocked.accountKey))).toBe(true);
+      const session = await login(email, acct.material.authKey);
+      expect((await authed(session).get("/auth/keys").expect(200)).body.vaultKdfSalt).toBe(acct.material.vaultKdfSalt);
+      // half a passphrase is refused
+      await post("/auth/register").send({ ...keyMaterial("x@example.com"), vaultKdfSalt: acct.material.vaultKdfSalt }).expect((r) => expect([400, 403]).toContain(r.status));
+    }, 60_000);
+
+    it("changing the account password of a one-secret account keeps the old one as the vault passphrase", async () => {
+      const acct = await createAccount("old secret", DEFAULT_KDF);
+      await post("/setup").send({ email, orgNameCt: await sealOrgName(acct.unlocked.accountKey, "Home"), ...acct.material }).expect(201);
+      const session = await login(email, acct.material.authKey);
+      const next = await newAccountPassword("new account pw", DEFAULT_KDF);
+      await authed(session).send("post", "/auth/account-password/change").send({ ...next, currentAuthKey: rnd(32) }).expect(401);
+      await authed(session).send("post", "/auth/account-password/change").send({ ...next, currentAuthKey: acct.material.authKey }).expect(204);
+      await authed(session).get("/auth/me").expect(401); // signed out everywhere
+
+      const res = await post("/auth/login").send({ email, authKey: next.authKey }).expect(200);
+      expect(res.body.keys.vaultKdfSalt).toBe(acct.material.kdfSalt);
+      expect(Buffer.from((await unlockAccount("old secret", res.body.keys)).accountKey).equals(Buffer.from(acct.unlocked.accountKey))).toBe(true);
+      await expect(unlockAccount("new account pw", res.body.keys)).rejects.toThrow();
+    }, 60_000);
+
+    it("a new passphrase needs a fresh account-password check and leaves sign-in alone", async () => {
+      const acct = await createAccount("account pw 1", DEFAULT_KDF, "vault passphrase 1");
+      await post("/setup").send({ email, orgNameCt: await sealOrgName(acct.unlocked.accountKey, "Home"), ...acct.material }).expect(201);
+      const session = await login(email, acct.material.authKey);
+      const pp = await rewrapForNewPassphrase(acct.unlocked.accountKey, "vault passphrase 2", DEFAULT_KDF);
+      expect((await authed(session).send("post", "/auth/passphrase/change").send(pp).expect(403)).body.error.code).toBe("STEP_UP_REQUIRED");
+      await stepUp(session, acct.material.authKey).expect(204);
+      await authed(session).send("post", "/auth/passphrase/change").send(pp).expect(204);
+      await authed(session).get("/auth/me").expect(200); // still signed in
+
+      const keys = (await authed(session).get("/auth/keys").expect(200)).body;
+      await expect(unlockAccount("vault passphrase 1", keys)).rejects.toThrow();
+      expect(Buffer.from((await unlockAccount("vault passphrase 2", keys)).accountKey).equals(Buffer.from(acct.unlocked.accountKey))).toBe(true);
+      await post("/auth/login").send({ email, authKey: acct.material.authKey }).expect(200);
+      expect(await prisma.notification.count({ where: { kind: "security.passphrase_changed" } })).toBe(1);
     }, 60_000);
   });
 

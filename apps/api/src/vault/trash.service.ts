@@ -37,13 +37,22 @@ export class TrashService implements OnModuleInit, OnModuleDestroy {
     if (itemIds.length === 0) return 0;
     await tx.itemVersion.deleteMany({ where: { itemId: { in: itemIds } } });
     await tx.attachment.deleteMany({ where: { itemId: { in: itemIds } } });
+    await this.endShares(tx, "item", itemIds);
     const { count } = await tx.item.updateMany({ where: { id: { in: itemIds }, binned: true }, data: { binned: false, templateId: null } });
     return count;
+  }
+
+  /** A shared folder or item that is erased for good stops being shared: its key, envelopes and grants go. */
+  private async endShares(tx: Prisma.TransactionClient, kind: "item" | "folder", ids: string[]): Promise<void> {
+    if (!ids.length) return;
+    await tx.scopeKey.deleteMany({ where: { scopeId: { in: ids } } });
+    await tx.grant.deleteMany({ where: { scopeType: kind, scopeId: { in: ids } } });
   }
 
   /** Erases binned folders: the encrypted name goes, the tombstone stays. */
   async purgeFolders(tx: Prisma.TransactionClient, folderIds: string[]): Promise<number> {
     if (folderIds.length === 0) return 0;
+    await this.endShares(tx, "folder", folderIds);
     const { count } = await tx.folder.updateMany({ where: { id: { in: folderIds }, binned: true }, data: { binned: false, nameCt: Buffer.alloc(0) } });
     return count;
   }

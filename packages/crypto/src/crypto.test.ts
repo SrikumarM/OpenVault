@@ -2,6 +2,10 @@ import { hash } from "@node-rs/argon2";
 import { describe, expect, it } from "vitest";
 import {
   createAccount,
+  hasVaultPassphrase,
+  newAccountPassword,
+  rewrapForNewPassphrase,
+  unlockAccount,
   decodePayload,
   deriveAccountSecrets,
   deriveLoginAuthKey,
@@ -156,6 +160,46 @@ describe("sealed boxes (key envelopes)", () => {
     const k = await generateKeyPair();
     expect(await fingerprint(k.publicKey)).toBe(await fingerprint(k.publicKey));
     expect(await fingerprint(k.publicKey)).not.toBe(await fingerprint((await generateKeyPair()).publicKey));
+  });
+});
+
+describe("account password and vault passphrase", () => {
+  const keysOf = (m: Awaited<ReturnType<typeof createAccount>>["material"], over: Partial<Record<string, unknown>> = {}) => ({
+    kdfSalt: m.kdfSalt,
+    kdfParams: m.kdfParams,
+    vaultKdfSalt: m.vaultKdfSalt ?? null,
+    vaultKdfParams: m.vaultKdfParams ?? null,
+    wrappedAccountKey: m.wrappedAccountKey,
+    wrappedPrivateKey: m.wrappedPrivateKey,
+    publicKey: m.publicKey,
+    ...over,
+  });
+
+  it("without a passphrase the account password unlocks, as before", async () => {
+    const acct = await createAccount("account pw", FAST);
+    expect(hasVaultPassphrase(acct.material)).toBe(false);
+    const u = await unlockAccount("account pw", keysOf(acct.material));
+    expect(u.accountKey).toEqual(acct.unlocked.accountKey);
+  });
+
+  it("with a passphrase only the passphrase unlocks; the password only signs in", async () => {
+    const acct = await createAccount("account pw", FAST, "vault passphrase");
+    expect(hasVaultPassphrase(acct.material)).toBe(true);
+    expect(acct.material.vaultKdfSalt).not.toBe(acct.material.kdfSalt);
+    expect(await deriveLoginAuthKey("account pw", acct.material.kdfSalt, FAST)).toBe(acct.material.authKey);
+    await expect(unlockAccount("account pw", keysOf(acct.material))).rejects.toThrow();
+    expect((await unlockAccount("vault passphrase", keysOf(acct.material))).accountKey).toEqual(acct.unlocked.accountKey);
+  });
+
+  it("changing one secret leaves the other alone", async () => {
+    const acct = await createAccount("account pw", FAST);
+    const pp = await rewrapForNewPassphrase(acct.unlocked.accountKey, "new passphrase", FAST);
+    const keys = keysOf(acct.material, pp);
+    expect((await unlockAccount("new passphrase", keys)).accountKey).toEqual(acct.unlocked.accountKey);
+    await expect(unlockAccount("account pw", keys)).rejects.toThrow();
+    const pw = await newAccountPassword("new account pw", FAST);
+    expect(await deriveLoginAuthKey("new account pw", pw.kdfSalt, FAST)).toBe(pw.authKey);
+    expect((await unlockAccount("new passphrase", { ...keys, kdfSalt: pw.kdfSalt })).accountKey).toEqual(acct.unlocked.accountKey);
   });
 });
 

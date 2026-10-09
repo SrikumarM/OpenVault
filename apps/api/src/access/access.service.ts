@@ -57,15 +57,16 @@ export class AccessService {
       where: { id: vaultId },
       select: { id: true, ownerId: true, orgId: true },
     });
-    const isMember =
-      !!vault &&
-      (vault.ownerId === userId ||
-        (await this.prisma.keyEnvelope.count({ where: { vaultId, userId } })) > 0);
-    if (!vault || !isMember) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
-
+    if (!vault) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
     const chain: Scope[] = [];
     if (target.itemId) chain.push({ type: "item", id: target.itemId });
     chain.push(...(await this.folderChain(vaultId, target.folderId ?? null)));
+    const isMember =
+      vault.ownerId === userId ||
+      (await this.prisma.keyEnvelope.count({ where: { vaultId, userId } })) > 0 ||
+      // Someone a folder or item was shared with reaches that folder or item, and what is inside it.
+      (chain.length > 0 && (await this.prisma.scopeEnvelope.count({ where: { userId, scopeKey: { vaultId, scopeId: { in: chain.map((c) => c.id) } } } })) > 0);
+    if (!isMember) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
     chain.push({ type: "vault", id: vault.id });
     if (vault.orgId) chain.push({ type: "organization", id: vault.orgId });
 

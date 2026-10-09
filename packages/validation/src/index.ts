@@ -39,6 +39,9 @@ export const keyMaterialSchema = z
   .object({
     kdfSalt: b64u(16, 64),
     kdfParams: kdfParamsSchema,
+    // Optional separate vault passphrase (both or neither); without it the account password also unlocks the vault.
+    vaultKdfSalt: b64u(16, 64).optional(),
+    vaultKdfParams: kdfParamsSchema.optional(),
     authKey: authKeySchema,
     wrappedAccountKey: b64u(32, 512),
     recoveryEnvelope: b64u(32, 512),
@@ -203,9 +206,21 @@ export type StepUpRequest = z.infer<typeof stepUpSchema>;
 const rewrapSchema = z.object({
   kdfSalt: b64u(16, 64),
   kdfParams: kdfParamsSchema,
+  vaultKdfSalt: b64u(16, 64).optional(),
+  vaultKdfParams: kdfParamsSchema.optional(),
   authKey: authKeySchema,
   wrappedAccountKey: b64u(32, 512),
 });
+
+/** A new account password only. The vault passphrase, and so every key, stays as it is. */
+export const changeAccountPasswordSchema = z
+  .object({ currentAuthKey: authKeySchema, kdfSalt: b64u(16, 64), kdfParams: kdfParamsSchema, authKey: authKeySchema })
+  .strict();
+export type ChangeAccountPasswordRequest = z.infer<typeof changeAccountPasswordSchema>;
+
+/** A new vault passphrase: the same Account Key wrapped under a key from the new passphrase. */
+export const changePassphraseSchema = z.object({ vaultKdfSalt: b64u(16, 64), vaultKdfParams: kdfParamsSchema, wrappedAccountKey: b64u(32, 512) }).strict();
+export type ChangePassphraseRequest = z.infer<typeof changePassphraseSchema>;
 
 export const changePasswordSchema = rewrapSchema.extend({ currentAuthKey: authKeySchema }).strict();
 export type ChangePasswordRequest = z.infer<typeof changePasswordSchema>;
@@ -266,9 +281,85 @@ export const rotateVaultSchema = z
     templates: z.array(z.object({ id: idSchema, baseRevision: revisionSchema, definitionCt: b64u(16, MAX_TEMPLATE_BYTES) }).strict()).max(1000).default([]),
     /** Item history and recycle-bin rows: only their wrapped item keys change. */
     versions: z.array(z.object({ id: idSchema, wrappedDek: b64u(32, 2048) }).strict()).max(200000).default([]),
+    /** Keys of shared folders and items directly under the vault key (their contents stay as they are). */
+    scopeKeys: z.array(z.object({ id: idSchema, parentWrap: b64u(32, 2048) }).strict()).max(20000).default([]),
   })
   .strict();
 export type RotateVaultRequest = z.infer<typeof rotateVaultSchema>;
+
+// ---- Folder and item sharing (scope keys) ----
+
+/** What a recipient may do: look, or look and change (never delete, purge or share on). */
+export const SHARE_LEVELS = ["read", "edit"] as const;
+export const shareLevelSchema = z.enum(SHARE_LEVELS);
+export type ShareLevel = z.infer<typeof shareLevelSchema>;
+
+/** Keys of a subtree moved under another key: ids must match exactly what the server lists for that scope. */
+export const rewrappedSchema = z
+  .object({
+    items: z.array(z.object({ id: idSchema, baseRevision: revisionSchema, wrappedDek: b64u(32, 2048) }).strict()).max(20000),
+    versions: z.array(z.object({ id: idSchema, wrappedDek: b64u(32, 2048) }).strict()).max(200000),
+    attachments: z.array(z.object({ id: idSchema, wrappedKey: b64u(32, 2048) }).strict()).max(20000),
+    folders: z.array(z.object({ id: idSchema, baseRevision: revisionSchema, nameCt: b64u(16, 4096) }).strict()).max(20000),
+    scopes: z.array(z.object({ id: idSchema, parentWrap: b64u(32, 2048) }).strict()).max(20000),
+  })
+  .strict();
+export type RewrappedBody = z.infer<typeof rewrappedSchema>;
+
+const scopeRecipientSchema = z
+  .object({
+    userId: idSchema,
+    envelope: b64u(80, 2048),
+    publicKeyFingerprint: b64u(16, 128),
+    level: shareLevelSchema,
+    expiresAt: z.string().datetime().optional(),
+  })
+  .strict();
+const scopeTemplateCopySchema = z.object({ templateId: idSchema, definitionCt: b64u(16, MAX_TEMPLATE_BYTES) }).strict();
+
+export const governedQuerySchema = z.object({ scopeType: z.enum(["FOLDER", "ITEM"]), scopeId: idSchema }).strict();
+export type GovernedQuery = z.infer<typeof governedQuerySchema>;
+
+/** Share a folder or an item: a new key for it, everything inside moved under that key, sealed to each recipient. */
+export const createScopeSchema = z
+  .object({
+    id: idSchema,
+    scopeType: z.enum(["FOLDER", "ITEM"]),
+    scopeId: idSchema,
+    parentWrap: b64u(32, 2048),
+    rewrap: rewrappedSchema,
+    templates: z.array(scopeTemplateCopySchema).max(200).default([]),
+    recipients: z.array(scopeRecipientSchema).min(1).max(100),
+  })
+  .strict();
+export type CreateScopeRequest = z.infer<typeof createScopeSchema>;
+
+export const addScopeMemberSchema = scopeRecipientSchema;
+export type AddScopeMemberRequest = z.infer<typeof addScopeMemberSchema>;
+
+export const updateScopeMemberSchema = z
+  .object({ level: shareLevelSchema.optional(), expiresAt: z.string().datetime().nullable().optional() })
+  .strict();
+export type UpdateScopeMemberRequest = z.infer<typeof updateScopeMemberSchema>;
+
+/** A new key for a shared folder or item (after someone was removed), sealed to everyone who stays. */
+export const rotateScopeSchema = z
+  .object({
+    newKeyVersion: keyVersionSchema,
+    parentWrap: b64u(32, 2048),
+    envelopes: z.array(z.object({ userId: idSchema, envelope: b64u(80, 2048) }).strict()).max(100),
+    rewrap: rewrappedSchema,
+    templates: z.array(scopeTemplateCopySchema).max(200).default([]),
+  })
+  .strict();
+export type RotateScopeRequest = z.infer<typeof rotateScopeSchema>;
+
+/** Stop sharing: everything goes back under the parent key, and the scope key is deleted. */
+export const deleteScopeSchema = z.object({ rewrap: rewrappedSchema }).strict();
+export type DeleteScopeRequest = z.infer<typeof deleteScopeSchema>;
+
+export const scopeTemplateSchema = scopeTemplateCopySchema;
+export type ScopeTemplateRequest = z.infer<typeof scopeTemplateSchema>;
 
 export const mfaCodeSchema = z.object({ code: z.string().regex(/^[A-Za-z0-9-]{6,20}$/) }).strict();
 export type MfaCodeRequest = z.infer<typeof mfaCodeSchema>;

@@ -113,6 +113,14 @@ User A cannot access User B; viewer cannot edit; editor cannot reveal; revoked a
 
 **The menu is data.** Menus, sub-menus, tabs and actions are rows of `Resource` (adjacency list: `parentId`, `type` MENU / SUBMENU / TAB / ACTION, `route`, `icon`, `sortOrder`, the `permission` that decides it, `access` VIEW / MANAGE, `scope` ORG / VAULT). The set is versioned with the code (`resource-tree.ts`) and written to the database at startup; nodes that disappear from the code are switched off. `GET /me/manifest` evaluates the person's permissions (organization level for `ORG` nodes, the vault they are working in for `VAULT` nodes), keeps what they may use, and drops headings left empty. The web app builds its sidebar and its buttons from that answer and refreshes it when the vault changes, when the tab is focused and every minute. A page that is not in the menu sends the person to the first page that is.
 
+**What the tree holds today.** Overview (`/dashboard`), Vault (`/vault`, with its tabs and actions), All vaults (`/vaults`, decided like the vault menu), Import/Export (`/transfer`), Tools with Generator (`/generator`, every member), Administration with Audit, Access and Roles, and Settings. Inside the vault, the Templates, Recycle bin and Vault settings nodes decide the header buttons and the recycle bin entry of the folder pane.
+
 **The menu is a convenience, not the lock.** Every route still checks the permission itself (`AccessService.require` / `requireOrg`, or `@RequireResource(key)` which looks the key up and runs the same check), so hiding a button never protects anything and showing one never grants anything.
 
 **What the server cannot enforce.** Items are encrypted in the browser, so the server cannot stop a client from displaying data it already has. The actions `vault.items.action.view_decrypted` and `...copy` therefore map to `item.read`: without it the server does not send the ciphertext or the key at all; with it, whether the app offers a "Show" button is up to the menu. Plaintext export is the exception that is enforced server-side (`export.plaintext`, step-up).
+
+## 11. Folder and item shares
+
+A shared folder or item gives each recipient grants at that folder or item (`scopeType` `folder` or `item`): **Read only** is `folder.read` and `item.read`; **Read and edit** adds `item.create`, `item.update`, `item.history_read` and, for folders, `folder.create`. Recipients never get delete, purge or sharing permissions. The sharer must hold every permission they give at that place (no escalation). An optional expiry is enforced by the server.
+
+Membership: a vault's owner and the people holding a vault key envelope are members of the whole vault. Someone holding a scope envelope is a member only of that folder or item and what is inside it; anything else in the vault answers 404 as for a stranger. The vault-wide feed (`/changes`) stays members-only; recipients read their shares through `/shared-with-me`.

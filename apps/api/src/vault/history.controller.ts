@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Inject, NotFoundException, Param, Post, Req, UseGuards } from "@nestjs/common";
+import { Body, ConflictException, Controller, Delete, Get, HttpCode, Inject, NotFoundException, Param, Post, Req, UseGuards } from "@nestjs/common";
 import { idSchema, restoreItemSchema, type RestoreItemRequest } from "@pm/validation";
 import { Prisma, type ItemVersion } from "@prisma/client";
 import { AccessService } from "../access/access.service";
@@ -10,6 +10,7 @@ import { PrismaService } from "../common/prisma.service";
 import { nextSeq } from "./items.controller";
 import { b64, itemDto } from "./mappers";
 import { effectiveTemplate, templateMismatch } from "./template-rules";
+import { ScopeService, kidOf, scopeKid } from "./scopes.service";
 import { TrashService } from "./trash.service";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
@@ -38,6 +39,7 @@ export class HistoryController {
     private readonly audit: AuditService,
     private readonly trash: TrashService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly scopes: ScopeService,
   ) {}
 
   // ---- history ----
@@ -60,6 +62,21 @@ export class HistoryController {
     return this.prisma.$transaction(async (tx) => {
       const { count } = await tx.itemVersion.deleteMany({ where: { itemId: id, reason: "UPDATE" } });
       await this.audit.append({ actorId: req.session.userId, action: "item.history_clear", resource: `item:${id}`, outcome: "success", ip: req.ip, detail: { removed: count } }, tx);
+      return { removed: count };
+    });
+  }
+
+  /** Removes one earlier version (like deleting a single history entry in KeePass). */
+  @Delete("items/:id/versions/:versionId")
+  @HttpCode(200)
+  async deleteVersion(@Param("id", new ZodPipe(idSchema)) id: string, @Param("versionId", new ZodPipe(idSchema)) versionId: string, @Req() req: AuthedRequest) {
+    const item = await this.prisma.item.findUnique({ where: { id } });
+    if (!item || item.deletedAt) throw notFound();
+    await this.access.require(req.session.userId, item.vaultId, "item.delete", { folderId: item.folderId, itemId: id });
+    return this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.itemVersion.deleteMany({ where: { id: versionId, itemId: id, reason: "UPDATE" } });
+      if (!count) throw notFound();
+      await this.audit.append({ actorId: req.session.userId, action: "item.version_delete", resource: `item:${id}`, outcome: "success", ip: req.ip }, tx);
       return { removed: count };
     });
   }
@@ -145,6 +162,12 @@ export class HistoryController {
             : "The folder this item came from is gone and the vault root uses a different template. Pick a folder that uses the same template.",
         );
       }
+      // The stored ciphertext keeps the key it was deleted under; it can only come back where that key still applies.
+      const want = (await this.scopes.load(item.vaultId, tx)).itemScope(dest, id);
+      const got = kidOf(v.wrappedDek);
+      if (want ? got !== scopeKid(want) : !!got?.startsWith("sk:")) {
+        throw new ConflictException({ code: "SCOPE_MISMATCH", message: "This item was shared differently where it came from; restore it into the same shared folder" });
+      }
       await tx.item.update({
         where: { id },
         data: { wrappedDek: v.wrappedDek, payloadCt: v.payloadCt, keyVersion: v.keyVersion, revision: v.revision, folderId: dest, deletedAt: null, binned: false, deleteBatchId: null, deletedBy: null, seq },
@@ -174,6 +197,9 @@ export class HistoryController {
           // Putting it at the root must not change which template its items fall under.
           const before = await effectiveTemplate(tx, folder.vaultId, folder.parentId);
           if (before !== (await effectiveTemplate(tx, folder.vaultId, null))) throw templateMismatch("Restore the parent folder first: this folder takes its template from it");
+        }
+        if (!parentLive && (await this.scopes.load(folder.vaultId, tx)).folderScope(folder.parentId)) {
+          throw new ConflictException({ code: "SCOPE_MISMATCH", message: "Restore the shared folder it was in first" });
         }
         for (const fid of folderIds) {
           seq = await nextSeq(tx, folder.vaultId);

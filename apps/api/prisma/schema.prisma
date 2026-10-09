@@ -50,6 +50,9 @@ model User {
   // Key material is client-generated; the server stores opaque blobs only.
   kdfSalt              Bytes?
   kdfParams            Json?
+  // The vault passphrase's own salt and cost. Null: the account password also unlocks the vault (one secret).
+  vaultKdfSalt         Bytes?
+  vaultKdfParams       Json?
   authHash             String? // Argon2id(clientAuthKey, serverSalt), never the master password
   wrappedAccountKey    Bytes? // AK wrapped by KEK
   recoveryEnvelope     Bytes? // AK wrapped by Recovery Key
@@ -70,6 +73,7 @@ model User {
   devices     Device[]
   memberships Membership[]
   envelopes   KeyEnvelope[]
+  scopeEnvelopes ScopeEnvelope[]
   grants      Grant[]
   notifications Notification[]
   passkeys    WebAuthnCredential[]
@@ -251,6 +255,7 @@ model Vault {
   templateId String?
   envelopes KeyEnvelope[]
   attachments Attachment[]
+  scopeKeys ScopeKey[]
 }
 
 // Vault key encrypted to one member's public key.
@@ -265,6 +270,56 @@ model KeyEnvelope {
   createdAt  DateTime @default(now())
 
   @@unique([vaultId, userId, keyVersion])
+}
+
+enum ScopeType {
+  FOLDER
+  ITEM
+}
+
+// A shared folder or item. Its key protects everything inside it (item keys, earlier versions, file keys, folder
+// names) and is wrapped by its parent: the nearest shared folder above it, or the vault key (the header of
+// `parentWrap` names which). Recipients get it sealed to their public key in ScopeEnvelope; they cannot open the rest.
+model ScopeKey {
+  id         String        @id
+  vaultId    String
+  vault      Vault         @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  scopeType  ScopeType
+  scopeId    String        @unique // the folder or item id
+  keyVersion Int           @default(1)
+  parentWrap Bytes
+  createdBy  String
+  createdAt  DateTime      @default(now())
+  envelopes  ScopeEnvelope[]
+  templates  ScopeTemplate[]
+
+  @@index([vaultId])
+}
+
+// A scope key sealed to one recipient's public key.
+model ScopeEnvelope {
+  id         String   @id @default(uuid())
+  scopeKeyId String
+  scopeKey   ScopeKey @relation(fields: [scopeKeyId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  keyVersion Int
+  envelope   Bytes
+  createdBy  String
+  createdAt  DateTime @default(now())
+
+  @@unique([scopeKeyId, userId, keyVersion])
+  @@index([userId])
+}
+
+// A copy of a template for a scope's recipients (they cannot open the vault's own copy), under the scope key.
+model ScopeTemplate {
+  scopeKeyId   String
+  scopeKey     ScopeKey @relation(fields: [scopeKeyId], references: [id], onDelete: Cascade)
+  templateId   String
+  definitionCt Bytes
+
+  @@id([scopeKeyId, templateId])
 }
 
 model Folder {

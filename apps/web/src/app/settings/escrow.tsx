@@ -125,7 +125,7 @@ export function EscrowCard({ canAdmin }: { canAdmin: boolean }) {
       setShown({
         title: "New Recovery Key for the member (shown once)",
         secret: issued.recoveryKey,
-        hint: "Give this to the member through a channel you trust. They enter it on the Recover page and choose their own new master password. Their previous Recovery Key no longer works, and they have been notified.",
+        hint: "Give this to the member through a channel you trust. They enter it on the Recover page and choose a new account password and vault passphrase. Their previous Recovery Key no longer works, and they have been notified.",
       });
     });
   };
@@ -152,7 +152,7 @@ export function EscrowCard({ canAdmin }: { canAdmin: boolean }) {
       <p className="mb-3 text-sm text-muted">
         {status.enabled
           ? `Escrow is on. Key fingerprint: ${status.fingerprint}. Compare it with the one your administrator gave you before you enrol.`
-          : "Escrow is off. Without it, a lost master password and Recovery Key mean lost data. That is the zero-knowledge guarantee."}
+          : "Escrow is off. Without it, a lost vault passphrase and Recovery Key mean lost data. That is the zero-knowledge guarantee."}
       </p>
 
       {status.enabled && (
@@ -179,7 +179,7 @@ export function EscrowCard({ canAdmin }: { canAdmin: boolean }) {
           <p className="text-xs text-muted">
             Enabling creates an Escrow Key in your browser. Members are asked to opt in; nobody is enrolled automatically.
           </p>
-          <Field name="password" type="password" label="Confirm with master password" required autoComplete="current-password" />
+          <Field name="password" type="password" label="Confirm with account password" required autoComplete="current-password" />
           <Button type="submit">Enable escrow</Button>
         </form>
       )}
@@ -187,7 +187,7 @@ export function EscrowCard({ canAdmin }: { canAdmin: boolean }) {
       {canAdmin && status.enabled && (
         <div className="space-y-4">
           <form onSubmit={showMembers} className="space-y-3">
-            <Field name="password" type="password" label="Confirm with master password" required autoComplete="current-password" />
+            <Field name="password" type="password" label="Confirm with account password" required autoComplete="current-password" />
             <Button type="submit" variant="ghost">
               Show enrolled members
             </Button>
@@ -207,12 +207,12 @@ export function EscrowCard({ canAdmin }: { canAdmin: boolean }) {
                 </select>
               </label>
               <Field name="escrowKey" type="password" label="Escrow Key" required autoComplete="off" />
-              <Field name="password" type="password" label="Confirm again with master password" required autoComplete="current-password" />
+              <Field name="password" type="password" label="Confirm again with account password" required autoComplete="current-password" />
               <Button type="submit">Issue a new Recovery Key</Button>
             </form>
           )}
           <form onSubmit={disable} className="space-y-3">
-            <Field name="password" type="password" label="Confirm with master password to disable" required autoComplete="current-password" />
+            <Field name="password" type="password" label="Confirm with account password to disable" required autoComplete="current-password" />
             <Button type="submit" variant="danger">
               Disable escrow and delete all copies
             </Button>

@@ -38,6 +38,7 @@ import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { RedisService } from "../common/redis.service";
 import { b64, unb64 } from "./mappers";
+import { kidOf } from "./scopes.service";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
 
@@ -294,11 +295,19 @@ export class SharingController {
           throw new BadRequestException({ code: "ENVELOPES_MISMATCH", message: "Envelopes must cover exactly the current members" });
         }
 
-        const items = await tx.item.findMany({ where: { vaultId: id, deletedAt: null }, select: { id: true, revision: true } });
+        // Shared folders and items have keys of their own: what is under those stays as it is, only their keys
+        // (wrapped by the vault key) are re-wrapped. Everything else moves to the new vault key.
+        const underVault = <T extends { ct: Buffer }>(rows: T[]) => rows.filter((r) => !kidOf(r.ct)?.startsWith("sk:"));
+        const items = underVault((await tx.item.findMany({ where: { vaultId: id, deletedAt: null }, select: { id: true, revision: true, wrappedDek: true } })).map((r) => ({ ...r, ct: r.wrappedDek })));
         // Folders in the recycle bin still hold an encrypted name under the old key, so they are re-wrapped too.
-        const folders = await tx.folder.findMany({ where: { vaultId: id, OR: [{ deletedAt: null }, { binned: true }] }, select: { id: true, revision: true } });
+        const folders = underVault((await tx.folder.findMany({ where: { vaultId: id, OR: [{ deletedAt: null }, { binned: true }] }, select: { id: true, revision: true, nameCt: true } })).map((r) => ({ ...r, ct: r.nameCt })));
         const templates = await tx.template.findMany({ where: { vaultId: id, deletedAt: null }, select: { id: true, revision: true } });
-        const versions = await tx.itemVersion.findMany({ where: { vaultId: id }, select: { id: true } });
+        const versions = underVault((await tx.itemVersion.findMany({ where: { vaultId: id }, select: { id: true, wrappedDek: true } })).map((r) => ({ ...r, ct: r.wrappedDek })));
+        const topScopes = (await tx.scopeKey.findMany({ where: { vaultId: id }, select: { id: true, parentWrap: true } })).filter((sk) => kidOf(sk.parentWrap)?.startsWith("vk:"));
+        const sentScopes = body.scopeKeys.map((x) => x.id);
+        if (new Set(sentScopes).size !== sentScopes.length || sentScopes.length !== topScopes.length || !topScopes.every((x) => sentScopes.includes(x.id))) {
+          throw new ConflictException({ code: "REVISION_CONFLICT", message: "Shared folders changed during rotation; retry" });
+        }
         const sentVersions = body.versions.map((v) => v.id);
         if (new Set(sentVersions).size !== sentVersions.length || sentVersions.length !== versions.length || !versions.every((v) => sentVersions.includes(v.id))) {
           throw new ConflictException({ code: "REVISION_CONFLICT", message: "Item history changed during rotation; retry" });
@@ -308,7 +317,7 @@ export class SharingController {
           const rev = new Map(live.map((l) => [l.id, l.revision]));
           return sent.every((s) => rev.get(s.id) === s.baseRevision) && new Set(sent.map((s) => s.id)).size === sent.length;
         };
-        const attachments = await tx.attachment.findMany({ where: { vaultId: id, deletedAt: null }, select: { id: true } });
+        const attachments = underVault((await tx.attachment.findMany({ where: { vaultId: id, deletedAt: null }, select: { id: true, wrappedKey: true } })).map((r) => ({ ...r, ct: r.wrappedKey })));
         const sentAtt = body.attachments.map((a) => a.id);
         if (new Set(sentAtt).size !== sentAtt.length || sentAtt.length !== attachments.length || !attachments.every((a) => sentAtt.includes(a.id))) {
           throw new ConflictException({ code: "REVISION_CONFLICT", message: "Attachments changed during rotation; retry" });
@@ -334,6 +343,9 @@ export class SharingController {
         }
         for (const a of body.attachments) {
           await tx.attachment.update({ where: { id: a.id }, data: { wrappedKey: unb64(a.wrappedKey), keyVersion: body.newKeyVersion } });
+        }
+        for (const x of body.scopeKeys) {
+          await tx.scopeKey.update({ where: { id: x.id }, data: { parentWrap: unb64(x.parentWrap) } });
         }
         await tx.vault.update({ where: { id }, data: { metaCt: unb64(body.metaCt) } });
         await tx.keyEnvelope.deleteMany({ where: { vaultId: id } });

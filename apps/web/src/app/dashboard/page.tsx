@@ -1,10 +1,10 @@
 "use client";
 
-import { AlarmClock, CalendarClock, CheckCircle2, Copy, Link2Off, ShieldAlert, type LucideIcon } from "lucide-react";
+import { AlarmClock, CalendarClock, CheckCircle2, Copy, KeyRound, Library, Link2Off, ShieldAlert, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AppShell } from "@/components/app-shell";
-import { Avatar, Card, PageHeader, Spinner } from "@/components/ui";
+import { Avatar, Card, PageHeader, Spinner, StatCard } from "@/components/ui";
 import { expiryState, linkOf, loadVaultData, secretsOf, type ItemRow, type VaultData } from "@/lib/items";
 import { useSession } from "@/lib/session";
 
@@ -18,10 +18,10 @@ function isWeak(p: string): boolean {
 
 type Tone = "danger" | "warn" | "info" | "brand";
 const TONE: Record<Tone, { chip: string; bar: string }> = {
-  danger: { chip: "bg-danger-soft text-danger", bar: "from-rose-500 to-red-500" },
-  warn: { chip: "bg-warn-soft text-warn", bar: "from-amber-400 to-orange-500" },
-  info: { chip: "bg-info-soft text-info", bar: "from-sky-400 to-blue-500" },
-  brand: { chip: "bg-brand-soft text-brand", bar: "from-indigo-500 to-violet-500" },
+  danger: { chip: "bg-danger-soft text-danger", bar: "bg-danger" },
+  warn: { chip: "bg-warn-soft text-warn", bar: "bg-[rgb(var(--brass))]" },
+  info: { chip: "bg-info-soft text-info", bar: "bg-info" },
+  brand: { chip: "bg-brand-soft text-brand", bar: "bg-brand" },
 };
 
 /** A 0-100 ring. Each problem item costs points, so the number moves as soon as something is fixed. */
@@ -94,7 +94,7 @@ export default function Dashboard() {
       <p className="mb-3 text-sm text-muted">{hint}</p>
       <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-line">
         <div
-          className={`h-full rounded-full bg-gradient-to-r transition-all duration-700 ${TONE[tone].bar}`}
+          className={`h-full rounded-full transition-all duration-700 ${TONE[tone].bar}`}
           style={{ width: `${items.length ? Math.max(list.length ? 6 : 0, (list.length / items.length) * 100) : 0}%` }}
         />
       </div>
@@ -124,13 +124,11 @@ export default function Dashboard() {
         </p>
       ) : (
         <>
-          <div className="flex flex-wrap items-center gap-6 rounded-2xl bg-brand-gradient p-6 text-white shadow-lift">
-            <div className="rounded-full bg-panel p-2 text-ink shadow-card">
-              <ScoreRing score={score} />
-            </div>
+          <div className="flex flex-wrap items-center gap-6 rounded-2xl border border-line bg-panel p-6">
+            <ScoreRing score={score} />
             <div className="min-w-0 flex-1 space-y-2">
               <p className="text-xl font-bold">{score >= 80 ? "Your vaults are in good shape" : score >= 50 ? "A few things need attention" : "Action recommended"}</p>
-              <p className="text-sm text-white/85">
+              <p className="text-sm text-muted">
                 {items.length} items checked in {vaults.length} vault(s).
               </p>
               <div className="flex flex-wrap gap-2 pt-1 text-xs font-medium">
@@ -139,12 +137,18 @@ export default function Dashboard() {
                   ["Reused", reused.length],
                   ["Old", old.length],
                 ].map(([k, n]) => (
-                  <span key={k} className="rounded-full bg-white/20 px-3 py-1 ring-1 ring-white/25">
+                  <span key={k} className="rounded-lg border border-line bg-raised px-3 py-1">
                     {k}: {n}
                   </span>
                 ))}
               </div>
             </div>
+          </div>
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <StatCard label="Vaults" value={vaults.length} detail={`${vaults.filter((v) => v.owner === false).length} shared with you`} icon={Library} tone="brand" />
+            <StatCard label="Items" value={items.length} detail={`${withPw.length} with a password`} icon={KeyRound} tone="ok" />
+            <StatCard label="Weak or reused" value={new Set([...weak, ...reused].map((r) => r.id)).size} detail="Worth changing first" icon={ShieldAlert} tone="danger" />
+            <StatCard label="Expiring" value={expiring.length} detail="Expired or within 30 days" icon={AlarmClock} tone="warn" />
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Block title="Weak passwords" list={weak} hint="Shorter than 12 characters or too simple." icon={ShieldAlert} tone="danger" />

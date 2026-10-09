@@ -162,3 +162,33 @@ Item payloads gain optional fields, all inside the encrypted JSON: `tags`, `favo
 ## Passphrases
 
 `generatePassphrase` draws words uniformly (rejection sampling, no modulo bias) from the 1296-word EFF short list (10.3 bits per word; CC BY 3.0 US, EFF). Entropy is reported as words x 10.34 bits, plus the draw of the digit position and value when a number is added; capitalising and the separator add nothing. `estimateEntropyBits` for a typed password is pool size x length with repeated characters discounted. It is a guide and cannot see dictionary words.
+
+## Account password and vault passphrase
+
+An account has two secrets with separate jobs.
+
+- **Account password.** Argon2id(password, `kdfSalt`) then HKDF "pm/auth/v1" gives the auth key. The server stores only a slow hash of that key. It signs in, together with 2-step verification, and confirms sensitive actions (step-up). It does not decrypt anything.
+- **Vault passphrase.** Argon2id(passphrase, `vaultKdfSalt`) then HKDF "pm/kek/v1" gives the KEK, which wraps the Account Key. The passphrase never leaves the browser and the server cannot check it; a wrong one simply fails to decrypt.
+
+`vaultKdfSalt` is null for accounts that have not set a passphrase: the account password then derives the KEK as before, so older accounts work unchanged. Changing the account password of such an account keeps the old password as the passphrase (the server copies the old salt to `vaultKdfSalt`), so no key is re-wrapped. Changing the passphrase re-wraps only the Account Key. The Recovery Key opens the Account Key, so recovery sets both secrets again. A passkey with PRF unwraps the Account Key directly and so unlocks without either secret.
+
+Sign-in leaves the vault locked until the passphrase (or a passkey) unlocks it; the auto-lock, a reload and the server's idle timeout return to that unlock step, never to 2-step verification.
+
+## Sharing a folder or a single item (scope keys)
+
+A vault key opens the whole vault, so it cannot be used to share one folder. A shared folder or item gets its own random 256-bit **scope key**:
+
+```
+vault key ──wraps──► scope key (folder F) ──wraps──► scope key (item or folder inside F)
+   │                     │
+   └─► item keys         └─► item keys, earlier versions, file keys and folder names under F
+```
+
+- Everything under a shared folder or item (item DEKs, history DEKs, attachment keys, folder names) is wrapped by the nearest scope key instead of the vault key. Payloads are never re-encrypted; sharing, rotating and unsharing only re-wrap these small keys.
+- The scope key is wrapped by its parent key (`parentWrap`): the nearest shared folder above it, or the vault key. Vault members reach it through that chain.
+- It is sealed to each recipient's public key, bound to the scope id and its version, after the sharer checked the recipient's fingerprint. A recipient can open that subtree (and shared parts nested in it) and nothing else.
+- Every ciphertext header names its key (`kid`): `vk:N` for vault key version N, `sk:<scope id>:N` for a scope key. Readers keep a keyring (key id to key); the server uses the header to check that writes inside a shared part use the right key (`WRONG_KEY`).
+- Templates are copied for recipients, encrypted under the scope key (AAD `scope-template`).
+- Removing a recipient deletes their envelope and grants, then the browser replaces the scope key: every governed key is re-wrapped under the new version and sealed to the people who remain. Stopping a share re-wraps everything back under the parent key.
+- A vault key rotation re-wraps only the top-level scope keys; what is under them keeps its scope key.
+- Items and folders cannot move across the edge of a shared folder (`SCOPE_BOUNDARY`), and a binned item restores only where the key it was deleted under still applies (`SCOPE_MISMATCH`).

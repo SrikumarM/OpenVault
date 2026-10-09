@@ -1,10 +1,11 @@
 "use client";
 
-import { decryptFolderName, decryptItem, type OpenedVault } from "@pm/crypto";
+import { decryptFolderNameWith, decryptItemWith, keyringFromVault, type Keyring, type OpenedVault } from "@pm/crypto";
 import { ArchiveRestore, Folder, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Avatar, Badge, Button, EmptyState, ErrorText, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { useDialogs } from "@/components/dialogs";
 import { effectiveTemplateId, folderList, type FolderRow, type LoginData, type TemplateRow } from "@/lib/items";
 
 interface BinItem {
@@ -44,6 +45,7 @@ export function TrashPanel({
   templates: _templates,
   vaultTemplateId,
   onChanged,
+  ring,
 }: {
   vault: OpenedVault;
   /** The folders that exist now, to show where an item came from and where it can go. */
@@ -51,8 +53,10 @@ export function TrashPanel({
   templates: Map<string, TemplateRow>;
   vaultTemplateId: string | null;
   onChanged: () => void;
+  ring?: Keyring;
 }) {
   void _templates;
+  const { confirm: ask } = useDialogs();
   const [pick, setPick] = useState<string | null>(null);
   const [dest, setDest] = useState("");
   const [items, setItems] = useState<Item[] | null>(null);
@@ -64,22 +68,23 @@ export function TrashPanel({
 
   const load = useCallback(async () => {
     try {
+      const keys = ring ?? keyringFromVault(vault.keys);
       const res = await api<{ retentionDays: number; items: BinItem[]; folders: BinFolder[] }>("GET", `/vaults/${vault.id}/trash`);
       setRetention(res.retentionDays);
       setItems(
         await Promise.all(
           res.items.map(async (i) => ({
             ...i,
-            data: await decryptItem<LoginData>(vault.keys, { id: i.id, revision: i.revision, keyVersion: i.keyVersion, wrappedDek: i.wrappedDek, payloadCt: i.payloadCt }).catch(() => null),
+            data: await decryptItemWith<LoginData>(keys, { id: i.id, revision: i.revision, wrappedDek: i.wrappedDek, payloadCt: i.payloadCt }).catch(() => null),
           })),
         ),
       );
-      setFolders(await Promise.all(res.folders.map(async (f) => ({ ...f, name: await decryptFolderName(vault.keys, f, f.nameCt).catch(() => "(unreadable)") }))));
+      setFolders(await Promise.all(res.folders.map(async (f) => ({ ...f, name: await decryptFolderNameWith(keys, f, f.nameCt).catch(() => "(unreadable)") }))));
     } catch (e) {
       setError(e instanceof ApiError && e.status === 403 ? "You do not have permission to use the recycle bin in this vault." : "Could not load the recycle bin.");
       setItems([]);
     }
-  }, [vault.id, vault.keys]);
+  }, [vault.id, vault.keys, ring]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -132,8 +137,8 @@ export function TrashPanel({
           variant="danger"
           icon={Trash2}
           disabled={total === 0}
-          onClick={() => {
-            if (confirm(`Permanently delete everything in the recycle bin (${total})? This cannot be undone.`)) void act(() => api("DELETE", `/vaults/${vault.id}/trash`), "The recycle bin is empty.");
+          onClick={async () => {
+            if (await ask({ title: "Empty the recycle bin?", message: `Everything in it (${total}) is erased for good. This cannot be undone.`, confirmLabel: "Empty bin", destructive: true })) void act(() => api("DELETE", `/vaults/${vault.id}/trash`), "The recycle bin is empty.");
           }}
         >
           Empty bin
@@ -166,8 +171,8 @@ export function TrashPanel({
                     variant="danger"
                     size="sm"
                     icon={Trash2}
-                    onClick={() => {
-                      if (confirm(`Permanently delete the folder "${f.name}" and everything deleted with it?`)) void act(() => api("DELETE", `/folders/${f.id}/purge`), `Erased the folder "${f.name}".`);
+                    onClick={async () => {
+                      if (await ask({ title: `Erase the folder "${f.name}"?`, message: "The folder and everything deleted with it are erased for good.", confirmLabel: "Delete permanently", destructive: true })) void act(() => api("DELETE", `/folders/${f.id}/purge`), `Erased the folder "${f.name}".`);
                     }}
                   >
                     Delete permanently
@@ -200,8 +205,8 @@ export function TrashPanel({
                     variant="danger"
                     size="sm"
                     icon={Trash2}
-                    onClick={() => {
-                      if (confirm(`Permanently delete "${i.data?.title ?? "this item"}"? This cannot be undone.`)) void act(() => api("DELETE", `/items/${i.id}/purge`), "Erased for good.");
+                    onClick={async () => {
+                      if (await ask({ title: `Erase "${i.data?.title ?? "this item"}"?`, message: "It is erased for good, with its history and files. This cannot be undone.", confirmLabel: "Delete permanently", destructive: true })) void act(() => api("DELETE", `/items/${i.id}/purge`), "Erased for good.");
                     }}
                   >
                     Delete permanently

@@ -62,7 +62,7 @@ export function RetentionCard() {
       )}
       <form className="space-y-3" onSubmit={(e) => run(e, "show")}>
         <Field name="days" type="number" min={30} max={3650} label="Keep events for (days, empty = forever)" placeholder="365" defaultValue={state?.days ?? ""} />
-        <Field name="password" type="password" label="Confirm with master password" required autoComplete="current-password" />
+        <Field name="password" type="password" label="Confirm with account password" required autoComplete="current-password" />
         <div className="flex flex-wrap gap-2">
           <Button type="submit" variant="ghost">
             Show settings

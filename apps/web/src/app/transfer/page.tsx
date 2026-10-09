@@ -151,7 +151,7 @@ export default function Transfer() {
 
       <Card title="Export (encrypted)">
         <form onSubmit={exportEncrypted} className="space-y-3">
-          <Field name="password" type="password" label="Export password" required minLength={12} autoComplete="new-password" hint="Separate from your master password. Needed to open the file." />
+          <Field name="password" type="password" label="Export password" required minLength={12} autoComplete="new-password" hint="Separate from your account password. Needed to open the file." />
           <Button type="submit" disabled={busy}>
             Download encrypted file
           </Button>
@@ -161,7 +161,7 @@ export default function Transfer() {
       <Card title="Export (plain CSV)">
         <form onSubmit={exportPlain} className="space-y-3">
           <p className="text-sm text-danger">This file contains every password in readable form. Only use it to move to another tool, then delete it.</p>
-          <Field name="password" type="password" label="Master password" required autoComplete="current-password" />
+          <Field name="password" type="password" label="Account password" required autoComplete="current-password" />
           <Button type="submit" variant="danger" disabled={busy}>
             Download unencrypted CSV
           </Button>

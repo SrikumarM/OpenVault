@@ -1,4 +1,4 @@
-import { decryptFolderName, decryptItem, decryptTemplate, type OpenedVault, type TemplateDef, type TemplateField } from "@pm/crypto";
+import { decryptFolderNameWith, decryptItemWith, decryptTemplate, keyringFromVault, openScopeKeys, scopeKid, vaultKid, type Keyring, type OpenedVault, type TemplateDef, type TemplateField } from "@pm/crypto";
 import { api } from "./api";
 
 /**
@@ -44,10 +44,63 @@ export interface TemplateRow {
   revision: number;
   def: TemplateDef;
 }
+/** A shared folder or item of this vault, with the people it is shared with (when the reader may see them). */
+export interface ScopeInfo {
+  id: string;
+  scopeType: "FOLDER" | "ITEM";
+  scopeId: string;
+  keyVersion: number;
+  parentWrap: string;
+  members: { userId: string; email: string; level: "read" | "edit"; expiresAt: string | null }[];
+}
 export interface VaultData {
   items: Map<string, ItemRow>;
   folders: Map<string, FolderRow>;
   templates: Map<string, TemplateRow>;
+  /** Every key this reader can use here: vault keys ("vk:N") and the keys of shared folders and items ("sk:..."). */
+  ring: Keyring;
+  /** Shared folders and items, by the id of the folder or item. */
+  scopes: Map<string, ScopeInfo>;
+}
+
+export const emptyVaultData = (): VaultData => ({ items: new Map(), folders: new Map(), templates: new Map(), ring: new Map(), scopes: new Map() });
+
+/** The nearest shared folder at or above `folderId`. */
+export function folderScopeOf(data: Pick<VaultData, "folders" | "scopes">, folderId: string | null | undefined): ScopeInfo | null {
+  let f = folderId ?? null;
+  for (let i = 0; f && i < 64; i++) {
+    const s = data.scopes.get(f);
+    if (s && s.scopeType === "FOLDER") return s;
+    f = data.folders.get(f)?.parentId ?? null;
+  }
+  return null;
+}
+
+/**
+ * The key to encrypt with at a place in the vault: the item's own share key if the item is shared, else the nearest
+ * shared folder's, else the newest vault key. Mirrors what the server checks.
+ */
+export function writeKey(data: VaultData, vault: OpenedVault, folderId: string | null, itemId?: string): { key: Uint8Array; kid: string } {
+  const own = itemId ? data.scopes.get(itemId) : undefined;
+  const scope = own && own.scopeType === "ITEM" ? own : folderScopeOf(data, folderId);
+  if (scope) {
+    const kid = scopeKid(scope.id, scope.keyVersion);
+    const key = data.ring.get(kid);
+    if (!key) throw new Error("The key of this shared folder is not available");
+    return { key, kid };
+  }
+  const v = Math.max(...vault.keys.keys());
+  return { key: vault.keys.get(v)!, kid: vaultKid(v) };
+}
+
+/** The key for a folder's name: its own share key if the folder itself is shared, else its parent's place. */
+export function folderNameKey(data: VaultData, vault: OpenedVault, folderId: string, parentId: string | null): { key: Uint8Array; kid: string } {
+  const own = data.scopes.get(folderId);
+  if (own && own.scopeType === "FOLDER") {
+    const kid = scopeKid(own.id, own.keyVersion);
+    return { key: data.ring.get(kid)!, kid };
+  }
+  return writeKey(data, vault, parentId);
 }
 
 interface Feed {
@@ -60,13 +113,17 @@ interface Feed {
 
 /** Pulls every change from the server and decrypts the live items, folder names and templates in the browser. */
 export async function loadVaultData(vault: OpenedVault): Promise<VaultData> {
-  const out: VaultData = { items: new Map(), folders: new Map(), templates: new Map() };
+  const out = emptyVaultData();
+  // Keys first: the vault keys, then the keys of shared folders and items reached through them.
+  const { scopes } = await api<{ scopes: ScopeInfo[] }>("GET", `/vaults/${vault.id}/scopes`).catch(() => ({ scopes: [] as ScopeInfo[] }));
+  out.ring = await openScopeKeys(keyringFromVault(vault.keys), scopes);
+  out.scopes = new Map(scopes.map((s) => [s.scopeId, s]));
   let cursor = 0;
   for (;;) {
     const page = await api<Feed>("GET", `/vaults/${vault.id}/changes?cursor=${cursor}&limit=200`);
     for (const f of page.folders) {
       if (f.deleted || !f.nameCt) out.folders.delete(f.id);
-      else out.folders.set(f.id, { id: f.id, parentId: f.parentId, revision: f.revision, templateId: f.templateId, name: await decryptFolderName(vault.keys, f, f.nameCt).catch(() => "(unreadable)") });
+      else out.folders.set(f.id, { id: f.id, parentId: f.parentId, revision: f.revision, templateId: f.templateId, name: await decryptFolderNameWith(out.ring, f, f.nameCt).catch(() => "(unreadable)") });
     }
     for (const t of page.templates) {
       if (t.deleted || !t.definitionCt) out.templates.delete(t.id);
@@ -80,7 +137,7 @@ export async function loadVaultData(vault: OpenedVault): Promise<VaultData> {
         out.items.delete(it.id);
         continue;
       }
-      const data = await decryptItem<ItemData>(vault.keys, { ...it, wrappedDek: it.wrappedDek, payloadCt: it.payloadCt });
+      const data = await decryptItemWith<ItemData>(out.ring, { ...it, wrappedDek: it.wrappedDek, payloadCt: it.payloadCt });
       out.items.set(it.id, { id: it.id, revision: it.revision, keyVersion: it.keyVersion, folderId: it.folderId, templateId: it.templateId, updatedAt: it.updatedAt, data });
     }
     cursor = page.cursor;

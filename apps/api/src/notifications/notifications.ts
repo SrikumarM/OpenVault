@@ -8,7 +8,9 @@ import { PrismaService } from "../common/prisma.service";
 export type NotificationKind =
   | "share.received"
   | "share.removed"
+  | "share.scope_received"
   | "security.password_changed"
+  | "security.passphrase_changed"
   | "security.recovered"
   | "security.mfa_enabled"
   | "security.mfa_disabled"

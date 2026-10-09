@@ -1,9 +1,9 @@
 "use client";
 
 import type { TemplateDef } from "@pm/crypto";
-import { Check, Copy, Eye, EyeOff, FolderOpen, KeyRound, X } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Avatar, Badge, copySecret } from "@/components/ui";
+import { Check, Copy, Eye, EyeOff, FileText, FolderOpen, History, KeyRound, X } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Avatar, Badge, TabStrip, copySecret } from "@/components/ui";
 import { expiryState, folderPath, isSecret, type FolderRow, type ItemRow } from "@/lib/items";
 
 interface FieldView {
@@ -39,6 +39,7 @@ export function ItemDetail({
   canReveal,
   canCopy,
   onClose,
+  history,
 }: {
   row: ItemRow | null;
   template: TemplateDef | null;
@@ -46,12 +47,16 @@ export function ItemDetail({
   canReveal: boolean;
   canCopy: boolean;
   onClose?: () => void;
+  /** The History tab's content; no tab when null (the person may not see history). */
+  history?: ReactNode;
 }) {
+  const [tab, setTab] = useState<"details" | "history">("details");
   const [shown, setShown] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState<string | null>(null);
   useEffect(() => {
     setShown({});
     setCopied(null);
+    setTab("details");
   }, [row?.id]);
 
   if (!row) {
@@ -102,16 +107,30 @@ export function ItemDetail({
         </div>
       )}
 
-      {fields.length === 0 ? (
+      {history && (
+        <TabStrip
+          label="Item views"
+          tabs={[
+            ["details", "Details", FileText],
+            ["history", "History", History],
+          ] as const}
+          value={tab}
+          onChange={setTab}
+        />
+      )}
+
+      {tab === "history" && history ? (
+        history
+      ) : fields.length === 0 ? (
         <p className="text-sm text-muted">Nothing filled in yet.</p>
       ) : (
-        <dl className="divide-y divide-line rounded-xl border border-line">
+        <dl className="space-y-2">
           {fields.map((f) => {
             const hidden = f.secret && !shown[f.id];
             return (
-              <div key={f.id} className="flex items-start justify-between gap-2 px-3 py-2.5">
+              <div key={f.id} className="group/f flex items-start justify-between gap-2 rounded-xl border border-line bg-raised/40 px-3 py-2.5 transition hover:border-brand/30 hover:bg-panel">
                 <div className="min-w-0 flex-1">
-                  <dt className="text-[11px] font-semibold uppercase tracking-wider text-muted">{f.label}</dt>
+                  <dt className="text-[11px] font-semibold text-muted">{f.label}</dt>
                   <dd className={`mt-0.5 text-sm ${f.multiline ? "whitespace-pre-wrap break-words" : "break-all"} ${f.secret ? "font-mono" : ""}`}>{hidden ? "••••••••••••" : f.value}</dd>
                 </div>
                 <div className="flex shrink-0 gap-0.5">

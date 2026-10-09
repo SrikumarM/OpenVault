@@ -95,7 +95,7 @@ export function MfaCard() {
       ) : enabled ? (
         <form onSubmit={disable} className="space-y-3">
           <p className="text-sm text-muted">On. {left} backup codes left.</p>
-          <Field name="password" type="password" label="Master password" required autoComplete="current-password" />
+          <Field name="password" type="password" label="Account password" required autoComplete="current-password" />
           <Field name="code" label="Current code or backup code" required autoComplete="one-time-code" />
           <Button type="submit" variant="danger">
             Turn off
@@ -104,7 +104,7 @@ export function MfaCard() {
       ) : (
         <form onSubmit={start} className="space-y-3">
           <p className="text-sm text-muted">Ask for a code from an authenticator app when signing in.</p>
-          <Field name="password" type="password" label="Master password" required autoComplete="current-password" />
+          <Field name="password" type="password" label="Account password" required autoComplete="current-password" />
           <Button type="submit">Set up</Button>
         </form>
       )}

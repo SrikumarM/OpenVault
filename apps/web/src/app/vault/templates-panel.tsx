@@ -16,6 +16,7 @@ import { ArrowDown, ArrowUp, Copy, Lock, Pencil, Plus, Trash2, LayoutTemplate } 
 import { useState } from "react";
 import { Badge, Button, Card, EmptyState, ErrorText, Field, Notice, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { useDialogs } from "@/components/dialogs";
 import type { FolderRow, ItemRow, TemplateRow } from "@/lib/items";
 
 const KIND_LABEL: Record<FieldKind, string> = {
@@ -79,6 +80,7 @@ export function TemplatesPanel({
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const { confirm: ask } = useDialogs();
 
   const keyVersion = Math.max(...vault.keys.keys());
   const vk = vault.keys.get(keyVersion)!;
@@ -138,8 +140,8 @@ export function TemplatesPanel({
       await api("POST", `/vaults/${vault.id}/templates`, { id, definitionCt: await encryptTemplate(vk, keyVersion, id, 1, def) });
     }, `Duplicated "${t.def.name}".`);
 
-  const remove = (t: TemplateRow) => {
-    if (!confirm(`Delete the template "${t.def.name}"?`)) return;
+  const remove = async (t: TemplateRow) => {
+    if (!(await ask({ title: `Delete the template "${t.def.name}"?`, confirmLabel: "Delete", destructive: true }))) return;
     void run(() => api("DELETE", `/templates/${t.id}`, { baseRevision: t.revision }), `Deleted "${t.def.name}".`);
   };
 

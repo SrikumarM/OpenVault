@@ -116,6 +116,21 @@ describe("item history and the recycle bin", () => {
     expect((await as(alice).get(`/items/${item.id}/versions`).expect(200)).body.versions).toHaveLength(0);
   });
 
+  it("one version can be deleted on its own", async () => {
+    const alice = await userSession("alice@example.com");
+    const vault = await newVault(alice);
+    const item = await newItem(alice, vault);
+    await update(alice, item.id, 1);
+    await update(alice, item.id, 2);
+    const versions = (await as(alice).get(`/items/${item.id}/versions`).expect(200)).body.versions as { id: string; revision: number }[];
+    expect(versions).toHaveLength(2);
+    await as(alice).write("delete", `/items/${item.id}/versions/${versions[0]!.id}`).expect(200);
+    await as(alice).write("delete", `/items/${item.id}/versions/${versions[0]!.id}`).expect(404); // already gone
+    const left = (await as(alice).get(`/items/${item.id}/versions`).expect(200)).body.versions as { id: string }[];
+    expect(left.map((v) => v.id)).toEqual([versions[1]!.id]);
+    expect(await prisma.auditEvent.count({ where: { action: "item.version_delete" } })).toBe(1);
+  });
+
   it("deleting moves an item to the bin and restoring puts back the same ciphertext", async () => {
     const alice = await userSession("alice@example.com");
     const vault = await newVault(alice);

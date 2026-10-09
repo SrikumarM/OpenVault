@@ -1,4 +1,4 @@
-import { Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, Inject, Param, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
+import { Body, ConflictException, Controller, Get, HttpCode, Param, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
 import {
   changesQuerySchema,
   createVaultSchema,
@@ -9,12 +9,10 @@ import {
   type RenameVaultRequest,
 } from "@pm/validation";
 import { Prisma } from "@prisma/client";
-import { AccessService, STEP_UP_WINDOW_SECONDS } from "../access/access.service";
+import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
-import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
-import { notify } from "../notifications/notifications";
 import { PrismaService } from "../common/prisma.service";
 import { b64, folderDto, itemDto, templateDto, unb64 } from "./mappers";
 
@@ -25,16 +23,17 @@ export class VaultsController {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
-    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
-  /** Personal vault. The vault key arrives already sealed to the creator's public key. */
+  /**
+   * The personal vault. Everyone owns exactly one, created by their browser on first unlock; other people's vaults are
+   * reached only through sharing. The vault key arrives already sealed to the creator's public key.
+   */
   @Post()
   async create(@Body(new ZodPipe(createVaultSchema)) body: CreateVaultRequest, @Req() req: AuthedRequest) {
     const userId = req.session.userId;
-    const owned = await this.prisma.vault.count({ where: { ownerId: userId } });
-    if (owned >= this.config.MAX_VAULTS_PER_USER) {
-      throw new ConflictException({ code: "VAULT_LIMIT", message: `You can own at most ${this.config.MAX_VAULTS_PER_USER} vaults` });
+    if (await this.prisma.vault.count({ where: { ownerId: userId } })) {
+      throw new ConflictException({ code: "VAULT_LIMIT", message: "You already have a vault" });
     }
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -56,7 +55,7 @@ export class VaultsController {
     return { id: body.id, revision: 0 };
   }
 
-  /** Vaults the caller can open, each with the key envelope(s) addressed to them. */
+  /** The caller's own vault first, then vaults shared with them, each with the key envelope(s) addressed to them. */
   @Get()
   async list(@Req() req: AuthedRequest) {
     const userId = req.session.userId;
@@ -67,6 +66,9 @@ export class VaultsController {
     });
     // How many people can open each vault, so the app can tell a private vault from a shared one.
     const people = await this.prisma.keyEnvelope.findMany({ where: { vaultId: { in: vaults.map((v) => v.id) } }, select: { vaultId: true, userId: true }, distinct: ["vaultId", "userId"] });
+    const owners = new Map(
+      (await this.prisma.user.findMany({ where: { id: { in: [...new Set(vaults.map((v) => v.ownerId).filter((x): x is string => !!x))] } }, select: { id: true, email: true } })).map((u) => [u.id, u.email] as const),
+    );
     const members = new Map<string, number>();
     for (const p of people) members.set(p.vaultId, (members.get(p.vaultId) ?? 0) + 1);
     return {
@@ -75,6 +77,7 @@ export class VaultsController {
         metaCt: b64(v.metaCt),
         templateId: v.templateId,
         owner: v.ownerId === userId,
+        ownerEmail: v.ownerId ? (owners.get(v.ownerId) ?? null) : null,
         members: members.get(v.id) ?? 1,
         revision: v.revision,
         envelopes: v.envelopes.map((e) => ({ keyVersion: e.keyVersion, envelope: b64(e.envelope) })),
@@ -97,39 +100,6 @@ export class VaultsController {
       await this.audit.append({ actorId: userId, action: "vault.rename", resource: `vault:${id}`, outcome: "success", ip: req.ip }, tx);
     });
     return { id };
-  }
-
-  /**
-   * Deletes a vault for everyone, for good: items, history, bin, templates, files and every member's access.
-   * Only the owner may, and only right after confirming the password.
-   */
-  @Delete(":id")
-  @HttpCode(200)
-  async remove(@Param("id", new ZodPipe(idSchema)) id: string, @Req() req: AuthedRequest) {
-    const userId = req.session.userId;
-    await this.access.require(userId, id, "vault.delete");
-    const vault = await this.prisma.vault.findUniqueOrThrow({ where: { id }, select: { ownerId: true } });
-    if (vault.ownerId !== userId) throw new ForbiddenException({ code: "OWNER_ONLY", message: "Only the owner can delete a vault" });
-    const at = req.session.stepUpAt;
-    if (!at || Date.now() - at.getTime() > STEP_UP_WINDOW_SECONDS * 1000) {
-      throw new ForbiddenException({ code: "STEP_UP_REQUIRED", message: "Re-enter your password to continue" });
-    }
-    return this.prisma.$transaction(
-      async (tx) => {
-        const members = (await tx.keyEnvelope.findMany({ where: { vaultId: id, userId: { not: userId } }, select: { userId: true }, distinct: ["userId"] })).map((m) => m.userId);
-        const [items, folders] = await Promise.all([tx.item.findMany({ where: { vaultId: id }, select: { id: true } }), tx.folder.findMany({ where: { vaultId: id }, select: { id: true } })]);
-        await tx.grant.deleteMany({
-          where: { OR: [{ scopeType: "vault", scopeId: id }, { scopeType: "folder", scopeId: { in: folders.map((f) => f.id) } }, { scopeType: "item", scopeId: { in: items.map((i) => i.id) } }] },
-        });
-        await tx.invitation.deleteMany({ where: { kind: "SHARE", usedAt: null, payload: { path: ["vaultId"], equals: id } } });
-        for (const m of members) await notify(tx, m, "share.removed", { vaultId: id });
-        // Items, folders, templates, history, files and key envelopes go with the vault (cascading deletes).
-        await tx.vault.delete({ where: { id } });
-        await this.audit.append({ actorId: userId, action: "vault.delete", resource: `vault:${id}`, outcome: "success", ip: req.ip, detail: { items: items.length, members: members.length } }, tx);
-        return { deleted: id };
-      },
-      { maxWait: 10_000, timeout: 60_000 },
-    );
   }
 
   /** Everything changed after `cursor`, oldest first, including tombstones. */

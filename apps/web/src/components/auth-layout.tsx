@@ -1,56 +1,59 @@
-import { Fingerprint, KeyRound, LockKeyhole, ShieldCheck, type LucideIcon } from "lucide-react";
+import { Fingerprint, KeyRound, ShieldCheck, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
+/** The mark: a keyhole in a vault-green block. */
 export function BrandMark({ className = "h-10 w-10" }: { className?: string }) {
   return (
-    <span className={`grid place-items-center rounded-xl bg-brand-gradient text-white shadow-glow ${className}`} aria-hidden>
-      <LockKeyhole className="h-1/2 w-1/2" />
+    <span className={`grid place-items-center rounded-md bg-brand text-on-brand ${className}`} aria-hidden>
+      <svg viewBox="0 0 24 24" className="h-[58%] w-[58%]" fill="currentColor">
+        <circle cx="12" cy="9" r="4.2" />
+        <path d="M10 12h4l1.4 8.2a.7.7 0 0 1-.7.8H9.3a.7.7 0 0 1-.7-.8z" />
+      </svg>
     </span>
   );
 }
 
 const POINTS: [LucideIcon, string, string][] = [
-  [ShieldCheck, "Zero-knowledge by design", "Everything is encrypted in your browser. The server only ever stores ciphertext."],
-  [KeyRound, "Built for teams", "Share vaults with fine-grained permissions, audit every action, recover safely."],
-  [Fingerprint, "Modern sign-in", "Two-step verification and passkeys, with a Recovery Key as the safety net."],
+  [ShieldCheck, "Encrypted before it leaves your browser", "The server stores ciphertext only. Your vault passphrase never reaches it."],
+  [KeyRound, "Share a folder, an item or the whole vault", "Each share has its own key, a level, and an end date if you want one."],
+  [Fingerprint, "Two-step sign-in, passkeys, and a Recovery Key", "Unlocking after a break needs your passphrase or passkey, not another code."],
 ];
 
-/** Split-screen layout for the pages shown before sign-in: a brand panel on large screens, the form on the right. */
+/** Pages before sign-in: an ink panel with what the product promises, and the form. */
 export function AuthLayout({ children }: { children: ReactNode }) {
   return (
-    <div className="grid min-h-screen lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]">
-      <aside className="relative hidden overflow-hidden bg-brand-gradient p-12 text-white lg:flex lg:flex-col lg:justify-between" aria-hidden>
-        <div className="pointer-events-none absolute -right-24 -top-24 h-96 w-96 animate-float rounded-full bg-white/10 blur-2xl" />
-        <div className="pointer-events-none absolute -bottom-32 -left-20 h-[28rem] w-[28rem] animate-float rounded-full bg-cyan-300/20 blur-3xl [animation-delay:-3s]" />
-        <div className="relative flex items-center gap-3">
-          <span className="grid h-11 w-11 place-items-center rounded-xl bg-white/20 ring-1 ring-white/30 backdrop-blur">
-            <LockKeyhole className="h-5 w-5" />
-          </span>
-          <span className="text-lg font-semibold tracking-tight">Open Vault</span>
+    <div className="grid min-h-screen lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <aside className="relative hidden flex-col justify-between bg-[#17212b] p-12 text-[#e6ecf1] lg:flex" aria-hidden>
+        <div className="flex items-center gap-3">
+          <BrandMark className="h-9 w-9" />
+          <span className="text-lg font-bold tracking-tight">Open Vault</span>
         </div>
-        <div className="relative max-w-md space-y-8">
-          <h2 className="text-4xl font-bold leading-tight tracking-tight">Your team&apos;s secrets, safe on your own servers.</h2>
-          <ul className="space-y-5">
+        <div className="max-w-md space-y-10">
+          <h2 className="text-[2.5rem] font-bold leading-[1.1] tracking-tight">Your team&apos;s passwords, on your own servers, readable only by you.</h2>
+          <ul className="space-y-6">
             {POINTS.map(([Icon, title, text]) => (
               <li key={title} className="flex gap-4">
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/15 ring-1 ring-white/25 backdrop-blur">
-                  <Icon className="h-5 w-5" />
-                </span>
+                <Icon className="mt-0.5 h-5 w-5 shrink-0 text-[#3cc39a]" />
                 <div>
                   <p className="font-semibold">{title}</p>
-                  <p className="text-sm text-white/80">{text}</p>
+                  <p className="text-sm text-[#a9b6c2]">{text}</p>
                 </div>
               </li>
             ))}
           </ul>
         </div>
-        <p className="relative text-xs text-white/70">Open source · Self-hosted · Apache-2.0</p>
+        <div className="space-y-3">
+          <div className="h-[3px] w-full overflow-hidden rounded bg-white/10">
+            <div className="h-full w-2/3 bg-[#3cc39a]" />
+          </div>
+          <p className="text-xs text-[#a9b6c2]">Open source and self-hosted, under the Apache 2.0 licence.</p>
+        </div>
       </aside>
       <main className="flex items-center justify-center p-5 sm:p-10">
         <div className="w-full max-w-md space-y-5">
           <div className="flex items-center gap-3 lg:hidden">
             <BrandMark />
-            <span className="text-lg font-semibold tracking-tight">Open Vault</span>
+            <span className="text-lg font-bold tracking-tight">Open Vault</span>
           </div>
           {children}
         </div>

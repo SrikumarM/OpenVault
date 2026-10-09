@@ -50,7 +50,14 @@ export const RESOURCE_TREE: ResourceDef[] = [
   action("vault.trash", "purge", "Erase items for good", "item.purge"),
   { key: "vault.settings", parent: "vault", type: "TAB", label: "Vault settings", permission: "vault.update", scope: "VAULT", access: "MANAGE" },
 
+  { key: "sharing", type: "MENU", label: "Sharing", icon: "Share2" },
+  { key: "sharing.with_me", parent: "sharing", type: "SUBMENU", label: "Shared with me", route: "/sharing", icon: "Inbox", permission: "dashboard.view" },
+  { key: "sharing.by_me", parent: "sharing", type: "SUBMENU", label: "Shared by me", route: "/sharing/by-me", icon: "Send", permission: "dashboard.view" },
+
   { key: "transfer", type: "MENU", label: "Import/Export", route: "/transfer", icon: "ArrowLeftRight", permission: "import.menu.view" },
+
+  { key: "tools", type: "MENU", label: "Tools", icon: "Wrench" },
+  { key: "tools.generator", parent: "tools", type: "SUBMENU", label: "Generator", route: "/generator", icon: "Dices", permission: "dashboard.view" },
 
   { key: "admin", type: "MENU", label: "Administration", icon: "ShieldCheck" },
   { key: "admin.audit", parent: "admin", type: "SUBMENU", label: "Audit", route: "/audit", icon: "History", permission: "logs.menu.view" },

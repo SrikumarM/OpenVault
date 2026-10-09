@@ -8,8 +8,8 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['ui-sans-serif', 'system-ui', '-apple-system', '"Segoe UI Variable"', '"Segoe UI"', 'Roboto', '"Helvetica Neue"', 'Arial', 'sans-serif'],
-        mono: ['ui-monospace', '"Cascadia Code"', '"SF Mono"', 'Menlo', 'Consolas', 'monospace'],
+        sans: ["var(--font-ui)", "ui-sans-serif", "system-ui", '"Segoe UI"', "Roboto", "Arial", "sans-serif"],
+        mono: ["var(--font-code)", "ui-monospace", '"Cascadia Code"', "Menlo", "Consolas", "monospace"],
       },
       colors: {
         bg: c("bg"),
@@ -21,6 +21,8 @@ export default {
         brand: c("brand"),
         "brand-2": c("brand-2"),
         "brand-soft": c("brand-soft"),
+        "on-brand": c("on-brand"),
+        brass: c("brass"),
         accent: c("accent"),
         danger: c("danger"),
         "danger-soft": c("danger-soft"),
@@ -31,15 +33,16 @@ export default {
         info: c("info"),
         "info-soft": c("info-soft"),
       },
-      borderRadius: { xl: "0.875rem", "2xl": "1.25rem" },
+      // Controls 6px, panels 8-10px: hierarchy through borders and tone, not big rounded cards.
+      borderRadius: { lg: "0.375rem", xl: "0.5rem", "2xl": "0.625rem" },
       boxShadow: {
-        card: "0 1px 2px rgb(var(--shadow) / 0.06), 0 4px 16px -4px rgb(var(--shadow) / 0.08)",
-        lift: "0 2px 4px rgb(var(--shadow) / 0.06), 0 12px 28px -6px rgb(var(--shadow) / 0.18)",
-        glow: "0 8px 24px -6px rgb(99 102 241 / 0.55)",
+        card: "0 1px 0 rgb(var(--shadow) / 0.04)",
+        lift: "0 1px 2px rgb(var(--shadow) / 0.08), 0 16px 40px -16px rgb(var(--shadow) / 0.35)",
+        glow: "none",
       },
       backgroundImage: {
-        "brand-gradient": "linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #c026d3 100%)",
-        "brand-soft-gradient": "linear-gradient(135deg, rgb(var(--brand) / 0.12), rgb(var(--brand-2) / 0.1) 60%, rgb(var(--fuchsia) / 0.08))",
+        "brand-gradient": "linear-gradient(rgb(var(--brand)), rgb(var(--brand)))",
+        "brand-soft-gradient": "linear-gradient(rgb(var(--brand-soft)), rgb(var(--brand-soft)))",
       },
       keyframes: {
         "fade-up": { from: { opacity: "0", transform: "translateY(8px)" }, to: { opacity: "1", transform: "none" } },
@@ -48,10 +51,10 @@ export default {
         float: { "0%,100%": { transform: "translateY(0)" }, "50%": { transform: "translateY(-12px)" } },
       },
       animation: {
-        "fade-up": "fade-up 0.35s ease-out both",
+        "fade-up": "none",
         "fade-in": "fade-in 0.25s ease-out both",
         "pop-in": "pop-in 0.18s ease-out both",
-        float: "float 7s ease-in-out infinite",
+        float: "none",
       },
     },
   },

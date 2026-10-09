@@ -42,6 +42,8 @@ export interface ServerVault {
   templateId?: string | null;
   /** Whether the caller created it, and how many people can open it. */
   owner?: boolean;
+  /** Who owns it (shown for vaults shared with you). */
+  ownerEmail?: string | null;
   members?: number;
   envelopes: { keyVersion: number; envelope: string }[];
 }
@@ -52,6 +54,7 @@ export interface OpenedVault {
   /** Template for items that are not in a folder with its own template. */
   templateId?: string | null;
   owner?: boolean;
+  ownerEmail?: string | null;
   members?: number;
   /** keyVersion -> vault key. Several exist after a rotation. */
   keys: Map<number, Uint8Array>;
@@ -65,7 +68,7 @@ export async function openVault(privateKey: Uint8Array, publicKey: Uint8Array, v
   const first = v.envelopes[0];
   if (!first) throw new Error("no key envelope for this vault");
   const meta = parse<VaultMeta>(await unwrap(keys.get(first.keyVersion)!, v.metaCt, { resourceType: "vault-meta", resourceId: v.id, revision: first.keyVersion }));
-  return { id: v.id, meta, keys, templateId: v.templateId ?? null, owner: v.owner ?? true, members: v.members ?? 1 };
+  return { id: v.id, meta, keys, templateId: v.templateId ?? null, owner: v.owner ?? true, ownerEmail: v.ownerEmail ?? null, members: v.members ?? 1 };
 }
 
 export interface ItemCrypto {
@@ -137,7 +140,15 @@ export interface RotationInput {
   /** Remaining members, including the caller. */
   members: { userId: string; publicKey: Uint8Array }[];
   newKeyVersion: number;
+  /**
+   * Keys of shared folders and items. Those directly under the vault key are re-wrapped; what is under a shared
+   * folder or item's own key (rows whose header names "sk:...") is left alone, since that key does not change.
+   */
+  scopeKeys?: { id: string; keyVersion: number; parentWrap: string }[];
 }
+
+/** True for ciphertext under a vault key ("vk:N"); shared folders and items use "sk:..." keys. */
+const underVaultKey = (ct: string) => decodePayload(ct).kid.startsWith("vk:");
 
 /**
  * Builds the POST /vaults/:id/rotate body: a fresh vault key, every item key and folder name re-wrapped under
@@ -147,7 +158,7 @@ export async function rotateVaultKey(input: RotationInput): Promise<{ vaultKey: 
   const vaultKey = randomBytes(32);
   const v = input.newKeyVersion;
   const items = [];
-  for (const i of input.items) {
+  for (const i of input.items.filter((x) => underVaultKey(x.wrappedDek))) {
     const old = input.keys.get(i.keyVersion);
     if (!old) throw new Error("missing vault key version");
     const ctx = { resourceType: "item-dek", resourceId: i.id, revision: i.revision };
@@ -155,7 +166,7 @@ export async function rotateVaultKey(input: RotationInput): Promise<{ vaultKey: 
     items.push({ id: i.id, baseRevision: i.revision, wrappedDek: await wrap(vaultKey, dek, kid(v), ctx) });
   }
   const versions = [];
-  for (const x of input.versions ?? []) {
+  for (const x of (input.versions ?? []).filter((v) => underVaultKey(v.wrappedDek))) {
     const old = input.keys.get(x.keyVersion);
     if (!old) throw new Error("missing vault key version");
     // An old version is bound to the revision it was written at, which is not the item's current revision.
@@ -163,7 +174,7 @@ export async function rotateVaultKey(input: RotationInput): Promise<{ vaultKey: 
     versions.push({ id: x.id, wrappedDek: await wrap(vaultKey, await unwrap(old, x.wrappedDek, ctx), kid(v), ctx) });
   }
   const folders = [];
-  for (const f of input.folders) {
+  for (const f of input.folders.filter((x) => underVaultKey(x.nameCt))) {
     const name = await decryptFolderName(input.keys, f, f.nameCt);
     folders.push({ id: f.id, baseRevision: f.revision, nameCt: await encryptFolderName(vaultKey, v, f.id, f.revision, name) });
   }
@@ -173,11 +184,18 @@ export async function rotateVaultKey(input: RotationInput): Promise<{ vaultKey: 
     templates.push({ id: t.id, baseRevision: t.revision, definitionCt: await encryptTemplate(vaultKey, v, t.id, t.revision, def) });
   }
   const attachments = [];
-  for (const a of input.attachments ?? []) {
+  for (const a of (input.attachments ?? []).filter((x) => underVaultKey(x.wrappedKey))) {
     const old = input.keys.get(a.keyVersion);
     if (!old) throw new Error("missing vault key version");
     const ctx = { resourceType: "attachment-key", resourceId: a.id };
     attachments.push({ id: a.id, wrappedKey: await wrap(vaultKey, await unwrap(old, a.wrappedKey, ctx), kid(v), ctx) });
+  }
+  const scopeKeys = [];
+  for (const sk of (input.scopeKeys ?? []).filter((x) => underVaultKey(x.parentWrap))) {
+    const ctx = { resourceType: "scope-key", resourceId: sk.id, revision: sk.keyVersion };
+    const old = input.keys.get(Number(decodePayload(sk.parentWrap).kid.split(":")[1]));
+    if (!old) throw new Error("missing vault key version");
+    scopeKeys.push({ id: sk.id, parentWrap: await wrap(vaultKey, await unwrap(old, sk.parentWrap, ctx), kid(v), ctx) });
   }
   const envelopes = [];
   for (const m of input.members) {
@@ -194,6 +212,7 @@ export async function rotateVaultKey(input: RotationInput): Promise<{ vaultKey: 
       templates,
       attachments,
       versions,
+      scopeKeys,
     },
   };
 }
@@ -207,6 +226,7 @@ export interface RotateRequest {
   templates: { id: string; baseRevision: number; definitionCt: string }[];
   attachments: { id: string; wrappedKey: string }[];
   versions: { id: string; wrappedDek: string }[];
+  scopeKeys: { id: string; parentWrap: string }[];
 }
 
 // ---- Attachments: each file has its own random key, wrapped by the vault key; the server stores only ciphertext ----

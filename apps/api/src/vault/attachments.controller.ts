@@ -23,6 +23,7 @@ import { AuthedRequest, SessionGuard } from "../auth/guards";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { b64, unb64 } from "./mappers";
+import { ScopeService, kidOf, scopeKid, wrongKey } from "./scopes.service";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
 
@@ -48,6 +49,7 @@ export class AttachmentsController {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly scopes: ScopeService,
   ) {}
 
   private async liveItem(itemId: string) {
@@ -87,9 +89,16 @@ export class AttachmentsController {
   ) {
     const item = await this.liveItem(itemId);
     await this.access.require(req.session.userId, item.vaultId, "item.update", { folderId: item.folderId, itemId });
-    const keys = await this.prisma.keyEnvelope.aggregate({ where: { vaultId: item.vaultId }, _max: { keyVersion: true } });
-    if (body.keyVersion !== keys._max.keyVersion) {
-      throw new ConflictException({ code: "KEY_VERSION_STALE", message: "The vault key was rotated; reload and retry" });
+    // The file key is wrapped like its item: by the shared folder or item's key, or by the current vault key.
+    const scope = (await this.scopes.load(item.vaultId)).itemScope(item.folderId, itemId);
+    if (scope) {
+      if (body.keyVersion !== scope.keyVersion || kidOf(unb64(body.wrappedKey)) !== scopeKid(scope)) throw wrongKey();
+    } else {
+      const keys = await this.prisma.keyEnvelope.aggregate({ where: { vaultId: item.vaultId }, _max: { keyVersion: true } });
+      if (body.keyVersion !== keys._max.keyVersion) {
+        throw new ConflictException({ code: "KEY_VERSION_STALE", message: "The vault key was rotated; reload and retry" });
+      }
+      if (kidOf(unb64(body.wrappedKey))?.startsWith("sk:")) throw wrongKey();
     }
     const count = await this.prisma.attachment.count({ where: { itemId, deletedAt: null } });
     if (count >= MAX_ATTACHMENTS_PER_ITEM) throw new BadRequestException({ code: "TOO_MANY_ATTACHMENTS", message: "Attachment limit reached for this item" });

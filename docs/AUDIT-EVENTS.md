@@ -27,6 +27,12 @@ passwords or item contents.
 | `session.revoke` | one of your sessions was ended | `current` |
 | `session.revoke_all` | all other sessions were ended | `revoked` |
 | `settings.security.update` | organization auto-lock limit changed | `maxIdleLockMinutes` |
+| `auth.passphrase_change` | vault passphrase set or changed | |
+| `item.version_delete` | one earlier version removed | |
+| `scope.share` | a folder or item shared | `recipients` (count), `levels` |
+| `scope.member_add` / `scope.member_update` / `scope.member_remove` | someone added, changed or removed | `target`, `level`, `expiresAt` |
+| `scope.rotate` | a shared folder or item got a new key | `keyVersion` |
+| `scope.unshare` | sharing stopped | `recipients` (count) |
 | `role.create` / `role.update` / `role.delete` | custom role written | `permissions` (count) |
 | `role.assign` | someone's roles replaced | `roles` (names) |
 | `item.history_clear` | all earlier versions of an item removed | `removed` |

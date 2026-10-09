@@ -2,6 +2,7 @@
 
 import {
   deriveLoginAuthKey,
+  hasVaultPassphrase,
   fromB64u,
   openVault,
   unlockAccount,
@@ -22,6 +23,8 @@ interface State {
   email?: string;
   account?: UnlockedAccount;
   vaults: OpenedVault[];
+  /** The vault has its own passphrase (otherwise the account password unlocks it). Known once signed in. */
+  separatePassphrase?: boolean;
 }
 
 interface Ctx extends State {
@@ -29,12 +32,16 @@ interface Ctx extends State {
   /** The vault the app is working in. Kept for this browser tab only. */
   activeVault: OpenedVault | null;
   setActiveVault(id: string): void;
-  login(email: string, password: string, totp?: string): Promise<void>;
+  /** Signs in. With a separate vault passphrase the vault stays locked unless `passphrase` is given too. */
+  login(email: string, password: string, totp?: string, passphrase?: string): Promise<void>;
   loginWithPasskey(email: string, password: string): Promise<void>;
   /** No password: the passkey proves who you are and, through PRF, also opens the vault. */
   signInWithPasskey(email: string): Promise<void>;
-  unlock(password: string): Promise<void>;
-  adopt(email: string, csrf: string, account: UnlockedAccount): Promise<void>;
+  /** Unlocks with the vault passphrase (or the account password, for accounts without a separate passphrase). */
+  unlock(secret: string): Promise<void>;
+  /** After a passphrase was set or changed in Settings. */
+  markSeparatePassphrase(): void;
+  adopt(email: string, csrf: string, account: UnlockedAccount, separatePassphrase?: boolean): Promise<void>;
   lock(): void;
   reloadVaults(): Promise<void>;
   logout(): Promise<void>;
@@ -52,6 +59,7 @@ interface ServerVault {
   metaCt: string;
   templateId?: string | null;
   owner?: boolean;
+  ownerEmail?: string | null;
   members?: number;
   envelopes: { keyVersion: number; envelope: string }[];
 }
@@ -79,20 +87,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       /* ignore */
     }
   }, []);
-  const activeVault = state.vaults.find((v) => v.id === activeId) ?? state.vaults[0] ?? null;
+  // Your own vault unless you opened one that was shared with you.
+  const activeVault = state.vaults.find((v) => v.id === activeId) ?? state.vaults.find((v) => v.owner !== false) ?? state.vaults[0] ?? null;
 
   // Existing cookie session after a reload: keys are gone, so ask for the password again.
   useEffect(() => {
     api<{ user: { email: string }; csrfToken: string }>("GET", "/auth/me")
-      .then((r) => {
+      .then(async (r) => {
         setCsrf(r.csrfToken);
-        setState({ status: "locked", email: r.user.email, vaults: [] });
+        const keys = await api<LoginKeys>("GET", "/auth/keys").catch(() => null);
+        setState({ status: "locked", email: r.user.email, vaults: [], separatePassphrase: keys ? hasVaultPassphrase(keys) : undefined });
       })
       .catch(() => setState({ status: "anonymous", vaults: [] }));
   }, []);
 
   const lock = useCallback(() => {
-    setState((s) => (s.status === "unlocked" ? { status: "locked", email: s.email, vaults: [] } : s));
+    setState((s) => (s.status === "unlocked" ? { status: "locked", email: s.email, vaults: [], separatePassphrase: s.separatePassphrase } : s));
   }, []);
 
   const autoLock = useAutoLock(state.status === "unlocked", lock);
@@ -106,9 +116,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => setUnauthenticatedHandler(null);
   }, []);
 
-  const adopt = useCallback(async (email: string, csrf: string, account: UnlockedAccount) => {
+  const adopt = useCallback(async (email: string, csrf: string, account: UnlockedAccount, separatePassphrase?: boolean) => {
     setCsrf(csrf);
-    setState({ status: "unlocked", email, account, vaults: await loadVaults(account) });
+    const vaults = await loadVaults(account);
+    setState((s) => ({ status: "unlocked", email, account, vaults, separatePassphrase: separatePassphrase ?? s.separatePassphrase }));
   }, []);
 
   const prepare = useCallback(async (email: string, password: string) => {
@@ -117,21 +128,28 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const finishLogin = useCallback(
-    async (email: string, password: string, authKey: string, extra: object) => {
+    async (email: string, password: string, authKey: string, extra: object, passphrase?: string) => {
       const res = await api<{ csrfToken: string; user: { email: string }; keys: LoginKeys }>("POST", "/auth/login", { email, authKey, ...extra });
+      const separate = hasVaultPassphrase(res.keys);
+      // Signed in. With its own passphrase the vault stays locked until that is entered (the Unlock step).
+      if (separate && !passphrase) {
+        setCsrf(res.csrfToken);
+        setState({ status: "locked", email: res.user.email, vaults: [], separatePassphrase: true });
+        return;
+      }
       let account: UnlockedAccount;
       try {
-        account = await unlockAccount(password, res.keys);
+        account = await unlockAccount(separate ? passphrase! : password, res.keys);
       } catch {
         throw new ApiError(0, "UNLOCK_FAILED", "Could not unlock the account");
       }
-      await adopt(res.user.email, res.csrfToken, account);
+      await adopt(res.user.email, res.csrfToken, account, separate);
     },
     [adopt],
   );
 
   const login = useCallback(
-    async (email: string, password: string, totp?: string) => finishLogin(email, password, await prepare(email, password), totp ? { totp } : {}),
+    async (email: string, password: string, totp?: string, passphrase?: string) => finishLogin(email, password, await prepare(email, password), totp ? { totp } : {}, passphrase),
     [finishLogin, prepare],
   );
 
@@ -164,19 +182,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   const unlock = useCallback(
-    async (password: string) => {
+    async (secret: string) => {
       const keys = await api<LoginKeys>("GET", "/auth/keys");
       let account: UnlockedAccount;
       try {
-        account = await unlockAccount(password, keys);
+        account = await unlockAccount(secret, keys);
       } catch {
-        throw new ApiError(0, "WRONG_PASSWORD", "Wrong master password");
+        throw new ApiError(0, "WRONG_PASSWORD", hasVaultPassphrase(keys) ? "Wrong vault passphrase" : "Wrong account password");
       }
       const vaults = await loadVaults(account);
-      setState((s) => ({ ...s, status: "unlocked", account, vaults }));
+      setState((s) => ({ ...s, status: "unlocked", account, vaults, separatePassphrase: hasVaultPassphrase(keys) }));
     },
     [],
   );
+  const markSeparatePassphrase = useCallback(() => setState((s) => ({ ...s, separatePassphrase: true })), []);
 
   const reloadVaults = useCallback(async () => {
     if (!state.account) return;
@@ -190,7 +209,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setState({ status: "anonymous", vaults: [] });
   }, []);
 
-  const value = useMemo(() => ({ ...state, autoLock, activeVault, setActiveVault, login, loginWithPasskey, signInWithPasskey, unlock, adopt, lock, logout, reloadVaults }), [state, autoLock, activeVault, setActiveVault, login, loginWithPasskey, signInWithPasskey, unlock, adopt, lock, logout, reloadVaults]);
+  const value = useMemo(
+    () => ({ ...state, autoLock, activeVault, setActiveVault, login, loginWithPasskey, signInWithPasskey, unlock, markSeparatePassphrase, adopt, lock, logout, reloadVaults }),
+    [state, autoLock, activeVault, setActiveVault, login, loginWithPasskey, signInWithPasskey, unlock, markSeparatePassphrase, adopt, lock, logout, reloadVaults],
+  );
   return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;
 }
 

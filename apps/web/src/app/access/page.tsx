@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AppShell } from "@/components/app-shell";
 import { Button, Card, ErrorText, Field, Notice, PageHeader } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { useDialogs } from "@/components/dialogs";
 import { useSession } from "@/lib/session";
 
 interface Member {
@@ -43,6 +44,7 @@ export default function Access() {
   const { status } = useSession();
   const [members, setMembers] = useState<Member[]>([]);
   const [perms, setPerms] = useState<Perm[]>([]);
+  const { prompt: askText } = useDialogs();
   const [grants, setGrants] = useState<Grant[]>([]);
   const [selected, setSelected] = useState<string>("");
   const [sim, setSim] = useState<Sim | null>(null);
@@ -98,7 +100,7 @@ export default function Access() {
   }
 
   async function revoke(g: Grant) {
-    const password = prompt("Re-enter your master password to remove this rule");
+    const password = await askText({ title: "Remove this rule?", label: "Account password", type: "password", confirmLabel: "Remove rule", destructive: true });
     if (!password) return;
     setError(null);
     try {
@@ -127,7 +129,7 @@ export default function Access() {
 
   return (
     <AppShell>
-      <PageHeader title="Access control" subtitle="Who may do what in your organization. Every change needs your master password." />
+      <PageHeader title="Access control" subtitle="Who may do what in your organization. Every change needs your account password." />
       <ErrorText error={error} />
       {denied ? (
         <p className="text-sm">You do not have permission to manage access.</p>
@@ -192,7 +194,7 @@ export default function Access() {
                   <input name="expires" type="date" className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm shadow-sm transition hover:border-brand/40 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15" />
                 </label>
               </div>
-              <Field name="password" type="password" label="Confirm with master password" required autoComplete="current-password" />
+              <Field name="password" type="password" label="Confirm with account password" required autoComplete="current-password" />
               <Button type="submit">Add rule</Button>
             </form>
           </Card>

@@ -8,6 +8,7 @@ import { AppShell } from "@/components/app-shell";
 import { Badge, Button, Card, EmptyState, ErrorText, Field, Notice, PageHeader, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useCan, useManifest } from "@/lib/manifest";
+import { useDialogs } from "@/components/dialogs";
 import { useSession } from "@/lib/session";
 
 interface Role {
@@ -91,6 +92,7 @@ export default function Roles() {
   const [filter, setFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const { confirm: ask } = useDialogs();
 
   useEffect(() => {
     if (status === "anonymous" || status === "locked") router.replace("/login");
@@ -113,11 +115,11 @@ export default function Roles() {
     if (status === "unlocked") void load();
   }, [status, load]);
 
-  /** Runs a change after confirming the master password once; the server then lets changes through for five minutes. */
+  /** Runs a change after confirming the account password once; the server then lets changes through for five minutes. */
   async function change(run: () => Promise<unknown>, done: string) {
     setError(null);
     setNotice(null);
-    if (!password) return setError("Enter your master password in the box above first.");
+    if (!password) return setError("Enter your account password in the box above first.");
     try {
       await stepUp(password);
       await run();
@@ -180,7 +182,7 @@ export default function Roles() {
       {(canCreate || canUpdate || canDelete || canAssign) && (
         <Card title="Confirm changes" icon={Lock}>
           <div className="max-w-sm">
-            <Field label="Confirm with master password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} hint="Needed for any change on this page. Kept only while this page is open." />
+            <Field label="Confirm with account password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} hint="Needed for any change on this page. Kept only while this page is open." />
           </div>
         </Card>
       )}
@@ -257,8 +259,8 @@ export default function Roles() {
                       size="sm"
                       icon={Trash2}
                       aria-label={`Delete role ${r.name}`}
-                      onClick={() => {
-                        if (confirm(`Delete the role "${r.name}"? People who have it lose what it gave them.`)) void change(() => api("DELETE", `/roles/${r.id}`), `Deleted the role "${r.name}".`);
+                      onClick={async () => {
+                        if (await ask({ title: `Delete the role "${r.name}"?`, message: "People who have it lose what it gave them.", confirmLabel: "Delete role", destructive: true })) void change(() => api("DELETE", `/roles/${r.id}`), `Deleted the role "${r.name}".`);
                       }}
                     >
                       Delete

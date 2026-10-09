@@ -17,8 +17,12 @@ export interface UnlockedAccount {
 
 /** What the server stores for a user (all opaque to it). Matches @pm/validation keyMaterialSchema. */
 export interface KeyMaterial {
+  /** Salt and cost for the account password (sign-in). */
   kdfSalt: string;
   kdfParams: KdfParams;
+  /** Salt and cost for the vault passphrase. Absent: the account password also unlocks the vault. */
+  vaultKdfSalt?: string;
+  vaultKdfParams?: KdfParams;
   authKey: string;
   wrappedAccountKey: string;
   recoveryEnvelope: string;
@@ -35,9 +39,16 @@ export interface CreatedAccount {
   unlocked: UnlockedAccount;
 }
 
-export async function createAccount(password: string, kdfParams: KdfParams = DEFAULT_KDF): Promise<CreatedAccount> {
+/**
+ * New account keys. `password` signs in (only a derived auth key reaches the server). With a `passphrase`, the vault
+ * is unlocked by that separate secret instead (own salt, its own Argon2id run); without one, by the same password.
+ */
+export async function createAccount(password: string, kdfParams: KdfParams = DEFAULT_KDF, passphrase?: string): Promise<CreatedAccount> {
   const salt = randomBytes(16);
-  const { authKey, kek } = await deriveAccountSecrets(await deriveMasterKey(password, salt, kdfParams));
+  const login = await deriveAccountSecrets(await deriveMasterKey(password, salt, kdfParams));
+  const authKey = login.authKey;
+  const vaultSalt = passphrase ? randomBytes(16) : null;
+  const kek = vaultSalt ? (await deriveAccountSecrets(await deriveMasterKey(passphrase!, vaultSalt, kdfParams))).kek : login.kek;
 
   const accountKey = randomBytes(32);
   const recoveryKeyBytes = randomBytes(32);
@@ -46,6 +57,7 @@ export async function createAccount(password: string, kdfParams: KdfParams = DEF
   const material: KeyMaterial = {
     kdfSalt: toB64u(salt),
     kdfParams,
+    ...(vaultSalt ? { vaultKdfSalt: toB64u(vaultSalt), vaultKdfParams: kdfParams } : {}),
     authKey: toB64u(authKey),
     wrappedAccountKey: await wrap(kek, accountKey, "kek", CTX_AK),
     recoveryEnvelope: await wrap(recoveryKeyBytes, accountKey, "recovery", CTX_AK_RECOVERY),
@@ -64,6 +76,8 @@ export async function createAccount(password: string, kdfParams: KdfParams = DEF
 export interface LoginKeys {
   kdfSalt: string;
   kdfParams: KdfParams;
+  vaultKdfSalt?: string | null;
+  vaultKdfParams?: KdfParams | null;
   wrappedAccountKey: string;
   wrappedPrivateKey: string;
   publicKey: string;
@@ -75,9 +89,17 @@ export async function deriveLoginAuthKey(password: string, kdfSalt: string, kdfP
   return toB64u(authKey);
 }
 
-/** Unlocks with the master password. A wrong password fails with "decryption failed". */
-export async function unlockAccount(password: string, keys: LoginKeys): Promise<UnlockedAccount> {
-  const { kek } = await deriveAccountSecrets(await deriveMasterKey(password, fromB64u(keys.kdfSalt), keys.kdfParams));
+/** Does this account unlock with a vault passphrase of its own (rather than the account password)? */
+export const hasVaultPassphrase = (keys: Pick<LoginKeys, "vaultKdfSalt">): boolean => !!keys.vaultKdfSalt;
+
+/**
+ * Unlocks with the vault passphrase, or with the account password for accounts that have no separate passphrase.
+ * A wrong secret fails with "decryption failed"; the server is never asked.
+ */
+export async function unlockAccount(secret: string, keys: LoginKeys): Promise<UnlockedAccount> {
+  const salt = keys.vaultKdfSalt ?? keys.kdfSalt;
+  const params = (keys.vaultKdfSalt ? keys.vaultKdfParams : null) ?? keys.kdfParams;
+  const { kek } = await deriveAccountSecrets(await deriveMasterKey(secret, fromB64u(salt), params));
   const accountKey = await unwrap(kek, keys.wrappedAccountKey, CTX_AK);
   const privateKey = await unwrap(accountKey, keys.wrappedPrivateKey, CTX_PRIV);
   return { accountKey, privateKey, publicKey: fromB64u(keys.publicKey) };
@@ -107,6 +129,24 @@ export async function rewrapForNewPassword(
     authKey: toB64u(authKey),
     wrappedAccountKey: await wrap(kek, accountKey, "kek", CTX_AK),
   };
+}
+
+/** A new vault passphrase: the same Account Key under a key from the passphrase. The account password is unaffected. */
+export async function rewrapForNewPassphrase(
+  accountKey: Uint8Array,
+  passphrase: string,
+  kdfParams: KdfParams = DEFAULT_KDF,
+): Promise<{ vaultKdfSalt: string; vaultKdfParams: KdfParams; wrappedAccountKey: string }> {
+  const salt = randomBytes(16);
+  const { kek } = await deriveAccountSecrets(await deriveMasterKey(passphrase, salt, kdfParams));
+  return { vaultKdfSalt: toB64u(salt), vaultKdfParams: kdfParams, wrappedAccountKey: await wrap(kek, accountKey, "kek", CTX_AK) };
+}
+
+/** A new account password: only the sign-in proof changes; nothing encrypted depends on it once a passphrase exists. */
+export async function newAccountPassword(password: string, kdfParams: KdfParams = DEFAULT_KDF): Promise<{ kdfSalt: string; kdfParams: KdfParams; authKey: string }> {
+  const salt = randomBytes(16);
+  const { authKey } = await deriveAccountSecrets(await deriveMasterKey(password, salt, kdfParams));
+  return { kdfSalt: toB64u(salt), kdfParams, authKey: toB64u(authKey) };
 }
 
 /** Org name is encrypted with the Account Key until organization keys exist (Phase 6). */

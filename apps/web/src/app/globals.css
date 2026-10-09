@@ -2,49 +2,58 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Open Vault, signed-in identity. A cool mineral palette: fog surfaces, ink text, hairline rules, and one accent,
+ * "vault green", which means locked and safe. Brass is reserved for time running out (the lock strip, expiry) and
+ * favorites. Values are "r g b" so Tailwind can add opacity.
+ */
 :root {
-  --bg: 244 245 252;
+  --bg: 242 244 246; /* fog */
   --panel: 255 255 255;
-  --raised: 249 250 255;
-  --line: 226 229 242;
-  --ink: 20 22 43;
-  --muted: 98 104 133;
-  --brand: 79 70 229;
-  --brand-2: 124 58 237;
-  --brand-soft: 238 238 253;
-  --fuchsia: 192 38 211;
-  --accent: 6 182 212;
-  --danger: 220 38 74;
-  --danger-soft: 254 236 240;
-  --ok: 5 150 105;
-  --ok-soft: 220 252 238;
-  --warn: 217 119 6;
-  --warn-soft: 254 243 219;
-  --info: 2 132 199;
-  --info-soft: 224 242 254;
-  --shadow: 30 27 75;
+  --raised: 247 248 250;
+  --line: 221 226 231; /* rule */
+  --ink: 23 33 43;
+  --muted: 88 101 114;
+  --brand: 14 122 95; /* vault green */
+  --brand-2: 10 98 76;
+  --brand-soft: 229 242 237;
+  --on-brand: 255 255 255;
+  --fuchsia: 14 122 95;
+  --accent: 47 111 178;
+  --danger: 185 58 43;
+  --danger-soft: 250 234 231;
+  --ok: 30 120 78;
+  --ok-soft: 226 242 232;
+  --warn: 158 114 30; /* brass, darkened for text contrast */
+  --brass: 180 134 44;
+  --warn-soft: 248 240 222;
+  --info: 47 111 178;
+  --info-soft: 230 238 248;
+  --shadow: 23 33 43;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: 10 11 24;
-    --panel: 19 21 42;
-    --raised: 26 29 54;
-    --line: 42 46 82;
-    --ink: 234 236 252;
-    --muted: 150 156 191;
-    --brand: 129 140 248;
-    --brand-2: 167 139 250;
-    --brand-soft: 36 38 82;
-    --fuchsia: 232 121 249;
-    --accent: 34 211 238;
-    --danger: 251 113 133;
-    --danger-soft: 66 22 38;
-    --ok: 52 211 153;
-    --ok-soft: 14 52 42;
-    --warn: 251 191 36;
-    --warn-soft: 66 46 10;
-    --info: 56 189 248;
-    --info-soft: 12 46 70;
+    --bg: 15 21 27;
+    --panel: 22 30 38;
+    --raised: 28 37 46;
+    --line: 39 52 63;
+    --ink: 230 236 241;
+    --muted: 150 164 177;
+    --brand: 60 195 154;
+    --brand-2: 43 168 130;
+    --brand-soft: 20 50 43;
+    --on-brand: 10 22 18;
+    --fuchsia: 60 195 154;
+    --accent: 120 166 222;
+    --danger: 236 120 104;
+    --danger-soft: 62 28 24;
+    --ok: 88 204 146;
+    --ok-soft: 18 46 33;
+    --warn: 216 174 87;
+    --brass: 216 174 87;
+    --warn-soft: 56 45 20;
+    --info: 120 166 222;
+    --info-soft: 22 36 54;
     --shadow: 0 0 0;
   }
 }
@@ -54,16 +63,13 @@ html {
 }
 body {
   @apply bg-bg font-sans text-ink antialiased;
-  background-image:
-    radial-gradient(60rem 30rem at 100% -10%, rgb(var(--brand-2) / 0.1), transparent 60%),
-    radial-gradient(50rem 28rem at -10% 0%, rgb(var(--accent) / 0.08), transparent 60%);
-  background-attachment: fixed;
+  font-feature-settings: "ss01", "tnum" 0;
 }
 :focus-visible {
   @apply outline outline-2 outline-offset-2 outline-brand;
 }
 ::selection {
-  background: rgb(var(--brand) / 0.25);
+  background: rgb(var(--brand) / 0.22);
 }
 @media (prefers-reduced-motion: reduce) {
   *,

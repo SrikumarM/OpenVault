@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpException,
@@ -15,6 +16,8 @@ import {
 } from "@nestjs/common";
 import { hash, verify } from "@node-rs/argon2";
 import {
+  changeAccountPasswordSchema,
+  changePassphraseSchema,
   changePasswordSchema,
   loginRequestSchema,
   passkeyOptionsSchema,
@@ -27,6 +30,8 @@ import {
   recoverCompleteSchema,
   recoverStartSchema,
   stepUpSchema,
+  type ChangeAccountPasswordRequest,
+  type ChangePassphraseRequest,
   type ChangePasswordRequest,
   type LoginRequest,
   type PreloginRequest,
@@ -45,7 +50,8 @@ import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { RedisService } from "../common/redis.service";
 import { AuthedRequest, SessionGuard } from "./guards";
-import { unb64 } from "./key-material";
+import { STEP_UP_WINDOW_SECONDS } from "../access/access.service";
+import { unb64, vaultKdfColumns } from "./key-material";
 import { checkSecondFactor } from "./mfa.controller";
 import { PasskeyService } from "./passkeys";
 import { SESSION_COOKIE, SESSION_TTL_MS, SessionService } from "./session.service";
@@ -160,6 +166,8 @@ export class AuthController implements OnModuleInit {
       keys: {
         kdfSalt: b64(user.kdfSalt),
         kdfParams: user.kdfParams,
+        vaultKdfSalt: b64(user.vaultKdfSalt),
+        vaultKdfParams: user.vaultKdfParams,
         wrappedAccountKey: b64(user.wrappedAccountKey),
         wrappedPrivateKey: b64(user.wrappedPrivateKey),
         publicKey: b64(user.publicKey),
@@ -235,13 +243,65 @@ export class AuthController implements OnModuleInit {
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: userId },
-        data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, authHash, wrappedAccountKey: unb64(body.wrappedAccountKey) },
+        data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, ...vaultKdfColumns(body), authHash, wrappedAccountKey: unb64(body.wrappedAccountKey) },
       });
       await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
       await notify(tx, userId, "security.password_changed");
       await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "success", ip: req.ip }, tx);
     });
     res.clearCookie(SESSION_COOKIE, { path: "/" });
+  }
+
+  /**
+   * A new account password only. Nothing encrypted depends on it once the vault has its own passphrase. An account
+   * that so far used one secret for both keeps unlocking with the old one: it becomes the vault passphrase, so no key
+   * has to be re-wrapped. Every session is signed out, like any password change.
+   */
+  @Post("account-password/change")
+  @HttpCode(204)
+  @UseGuards(SessionGuard)
+  async changeAccountPassword(
+    @Body(new ZodPipe(changeAccountPasswordSchema)) body: ChangeAccountPasswordRequest,
+    @Req() req: AuthedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    const userId = req.session.userId;
+    if (!(await this.redis.allow(`pwchange:${userId}`, 5, 300))) throw tooMany();
+    const u = req.session.user;
+    const ok = u.authHash ? await verify(u.authHash, body.currentAuthKey) : false;
+    if (!ok) {
+      await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "failure", ip: req.ip });
+      throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid credentials" });
+    }
+    const keepUnlock = u.vaultKdfSalt ? {} : { vaultKdfSalt: u.kdfSalt, vaultKdfParams: u.kdfParams as object };
+    const authHash = await hash(body.authKey);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: userId }, data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, authHash, ...keepUnlock } });
+      await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+      await notify(tx, userId, "security.password_changed");
+      await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "success", ip: req.ip, detail: { only: "account password" } }, tx);
+    });
+    res.clearCookie(SESSION_COOKIE, { path: "/" });
+  }
+
+  /**
+   * A new vault passphrase. The server cannot check the old one (it never sees it), so the browser proves it by having
+   * opened the Account Key, and the account password confirms the request (step-up). Sessions stay signed in.
+   */
+  @Post("passphrase/change")
+  @HttpCode(204)
+  @UseGuards(SessionGuard)
+  async changePassphrase(@Body(new ZodPipe(changePassphraseSchema)) body: ChangePassphraseRequest, @Req() req: AuthedRequest): Promise<void> {
+    const userId = req.session.userId;
+    const at = req.session.stepUpAt;
+    if (!at || Date.now() - at.getTime() > STEP_UP_WINDOW_SECONDS * 1000) {
+      throw new ForbiddenException({ code: "STEP_UP_REQUIRED", message: "Re-enter your account password to continue" });
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: userId }, data: { vaultKdfSalt: unb64(body.vaultKdfSalt), vaultKdfParams: body.vaultKdfParams, wrappedAccountKey: unb64(body.wrappedAccountKey) } });
+      await notify(tx, userId, "security.passphrase_changed");
+      await this.audit.append({ actorId: userId, action: "auth.passphrase_change", outcome: "success", ip: req.ip }, tx);
+    });
   }
 
   /** Step 1 of recovery: the user's recovery envelope. Unknown emails get a same-shaped fake that fails to open. */
@@ -277,7 +337,7 @@ export class AuthController implements OnModuleInit {
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: user.id },
-        data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, authHash, wrappedAccountKey: unb64(body.wrappedAccountKey) },
+        data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, ...vaultKdfColumns(body), authHash, wrappedAccountKey: unb64(body.wrappedAccountKey) },
       });
       await tx.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
       await notify(tx, user.id, "security.recovered");
@@ -293,6 +353,8 @@ export class AuthController implements OnModuleInit {
     return {
       kdfSalt: b64(u.kdfSalt),
       kdfParams: u.kdfParams,
+      vaultKdfSalt: b64(u.vaultKdfSalt),
+      vaultKdfParams: u.vaultKdfParams,
       wrappedAccountKey: b64(u.wrappedAccountKey),
       wrappedPrivateKey: b64(u.wrappedPrivateKey),
       publicKey: b64(u.publicKey),
