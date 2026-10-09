@@ -39,7 +39,7 @@ function Form() {
   if (recoveryKey) {
     return (
       <Card title="Save your Recovery Key">
-        <code className="block select-all break-all rounded-md border border-line p-3 text-sm">{recoveryKey}</code>
+        <code className="block select-all break-all rounded-xl border-2 border-dashed border-brand/40 bg-brand-soft p-4 font-mono text-sm font-semibold tracking-wide text-ink">{recoveryKey}</code>
         <p className="mt-3 text-sm text-muted">Shown once. It is the only way back in if you forget your master password.</p>
         <Button className="mt-4 w-full" onClick={() => router.replace("/vault")}>
           I have saved it

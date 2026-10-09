@@ -12,6 +12,10 @@
     "WEBAUTHN_RP_ID",
     "SMTP_URL",
     "SMTP_FROM",
+    "ITEM_HISTORY_MAX",
+    "TRASH_RETENTION_DAYS",
+    "SESSION_IDLE_TIMEOUT_MINUTES",
+    "MAX_VAULTS_PER_USER",
     "PLAYWRIGHT_*"
   ],
   "tasks": {

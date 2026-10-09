@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import type { ReactNode } from "react";
+import { ManifestProvider } from "@/lib/manifest";
 import { SessionProvider } from "@/lib/session";
 import "./globals.css";
 
@@ -11,7 +12,9 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   return (
     <html lang="en">
       <body>
-        <SessionProvider>{children}</SessionProvider>
+        <SessionProvider>
+          <ManifestProvider>{children}</ManifestProvider>
+        </SessionProvider>
       </body>
     </html>
   );

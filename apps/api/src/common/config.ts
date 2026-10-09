@@ -22,6 +22,14 @@ const schema = z
       .refine((u) => u.startsWith("smtp://") || u.startsWith("smtps://"), "must start with smtp:// or smtps://")
       .optional(),
     SMTP_FROM: z.string().min(3).max(200).optional(),
+    /** A session that has not been used for this many minutes is ended (0 = only the 12 hour limit applies). */
+    SESSION_IDLE_TIMEOUT_MINUTES: z.coerce.number().int().min(0).max(1440).default(60),
+    /** How many vaults one person can own. */
+    MAX_VAULTS_PER_USER: z.coerce.number().int().min(1).max(1000).default(50),
+    /** How many earlier versions of an item to keep (0 turns history off). */
+    ITEM_HISTORY_MAX: z.coerce.number().int().min(0).max(100).default(10),
+    /** Days a deleted item stays in the recycle bin before it is erased for good (0 keeps it until someone empties the bin). */
+    TRASH_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(30),
   })
   .refine((c) => !!c.SMTP_URL === !!c.SMTP_FROM, {
     path: ["SMTP_URL"],

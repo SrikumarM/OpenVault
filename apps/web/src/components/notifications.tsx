@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Bell, BellRing } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 
 interface Note {
@@ -31,6 +32,7 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [unread, setUnread] = useState(0);
   const [notes, setNotes] = useState<Note[]>([]);
+  const box = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     const r = await api<{ unread: number; notifications: Note[] }>("GET", "/notifications");
@@ -43,27 +45,54 @@ export function NotificationBell() {
     return () => clearInterval(t);
   }, [load]);
 
+  // Close on outside click or Escape.
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+
   async function readAll() {
     await api("POST", "/notifications/read-all");
     await load();
   }
 
+  const Icon = unread > 0 ? BellRing : Bell;
   return (
-    <div className="relative">
-      <button type="button" aria-label={`Notifications, ${unread} unread`} aria-expanded={open} onClick={() => setOpen(!open)} className="rounded-md px-2 py-1 underline">
-        Notifications{unread > 0 ? ` (${unread})` : ""}
+    <div className="relative" ref={box}>
+      <button
+        type="button"
+        aria-label={`Notifications, ${unread} unread`}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="relative grid h-9 w-9 place-items-center rounded-lg border border-line bg-panel text-muted shadow-sm transition hover:border-brand/40 hover:bg-brand-soft hover:text-brand"
+      >
+        <Icon className="h-4 w-4" aria-hidden />
+        {unread > 0 && (
+          <span aria-hidden className="absolute -right-1.5 -top-1.5 grid h-4 min-w-4 place-items-center rounded-full bg-danger px-1 text-[10px] font-bold text-white">
+            {unread}
+          </span>
+        )}
       </button>
       {open && (
-        <div role="dialog" aria-label="Notifications" className="absolute right-0 z-10 mt-1 w-72 space-y-1 rounded-lg border border-line bg-panel p-3 text-sm shadow-lg">
-          {notes.length === 0 && <p className="text-muted">Nothing new.</p>}
-          {notes.map((n) => (
-            <p key={n.id} className={n.read ? "text-muted" : "font-medium"}>
-              {TEXT[n.kind] ?? n.kind}
-              <span className="block text-xs text-muted">{new Date(n.createdAt).toLocaleString()}</span>
-            </p>
-          ))}
+        <div role="dialog" aria-label="Notifications" className="absolute right-0 z-30 mt-2 w-80 max-w-[calc(100vw-2rem)] animate-pop-in rounded-xl border border-line bg-panel p-2 text-sm shadow-lift">
+          <div className="max-h-80 space-y-1 overflow-auto">
+            {notes.length === 0 && <p className="px-2 py-6 text-center text-muted">Nothing new.</p>}
+            {notes.map((n) => (
+              <p key={n.id} className={`rounded-lg px-2.5 py-2 ${n.read ? "text-muted" : "bg-brand-soft font-medium"}`}>
+                {TEXT[n.kind] ?? n.kind}
+                <span className="block text-xs font-normal text-muted">{new Date(n.createdAt).toLocaleString()}</span>
+              </p>
+            ))}
+          </div>
           {unread > 0 && (
-            <button type="button" onClick={() => readAll()} className="underline">
+            <button type="button" onClick={() => readAll()} className="mt-1 w-full rounded-lg px-2.5 py-2 text-left font-medium text-brand hover:bg-brand-soft">
               Mark all as read
             </button>
           )}

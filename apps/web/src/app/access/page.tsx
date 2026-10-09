@@ -1,10 +1,10 @@
 "use client";
 
 import { deriveLoginAuthKey, type LoginKeys } from "@pm/crypto";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Button, Card, ErrorText, Field } from "@/components/ui";
+import { AppShell } from "@/components/app-shell";
+import { Button, Card, ErrorText, Field, Notice, PageHeader } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useSession } from "@/lib/session";
 
@@ -35,7 +35,7 @@ interface Sim {
 
 const RISK: Record<string, string> = { L: "low", M: "medium", H: "high", C: "critical" };
 /** Vault content permissions come from sharing, so they are not offered as organization grants. */
-const VAULT_PREFIXES = ["vault.", "folder.", "item.", "custom_field.", "sharing.", "export."];
+const VAULT_PREFIXES = ["vault.", "folder.", "item.", "template.", "custom_field.", "sharing.", "export."];
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong");
 
 export default function Access() {
@@ -126,13 +126,8 @@ export default function Access() {
   const email = (id: string) => members.find((m) => m.userId === id)?.email ?? id;
 
   return (
-    <div className="mx-auto max-w-3xl space-y-4 p-4">
-      <header className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Access control</h1>
-        <Link href="/vault" className="text-sm underline">
-          Back to vault
-        </Link>
-      </header>
+    <AppShell>
+      <PageHeader title="Access control" subtitle="Who may do what in your organization. Every change needs your master password." />
       <ErrorText error={error} />
       {denied ? (
         <p className="text-sm">You do not have permission to manage access.</p>
@@ -141,7 +136,7 @@ export default function Access() {
           <Card>
             <label className="block space-y-1 text-sm">
               <span className="font-medium">Member</span>
-              <select aria-label="Member" value={selected} onChange={(e) => setSelected(e.target.value)} className="w-full rounded-md border border-line bg-panel px-3 py-2">
+              <select aria-label="Member" value={selected} onChange={(e) => setSelected(e.target.value)} className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm shadow-sm transition hover:border-brand/40 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15">
                 {members.map((m) => (
                   <option key={m.userId} value={m.userId}>
                     {m.email}
@@ -177,7 +172,7 @@ export default function Access() {
               <div className="flex flex-wrap gap-3">
                 <label className="space-y-1 text-sm">
                   <span className="block font-medium">Permission</span>
-                  <select name="permission" aria-label="Permission" className="rounded-md border border-line bg-panel px-3 py-2">
+                  <select name="permission" aria-label="Permission" className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm shadow-sm transition hover:border-brand/40 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15">
                     {adminPerms.map((p) => (
                       <option key={p.key} value={p.key}>
                         {p.key} ({RISK[p.risk]})
@@ -187,14 +182,14 @@ export default function Access() {
                 </label>
                 <label className="space-y-1 text-sm">
                   <span className="block font-medium">Effect</span>
-                  <select name="effect" aria-label="Effect" className="rounded-md border border-line bg-panel px-3 py-2">
+                  <select name="effect" aria-label="Effect" className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm shadow-sm transition hover:border-brand/40 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15">
                     <option value="ALLOW">Allow</option>
                     <option value="DENY">Deny (always wins)</option>
                   </select>
                 </label>
                 <label className="space-y-1 text-sm">
                   <span className="block font-medium">Expires (optional)</span>
-                  <input name="expires" type="date" className="rounded-md border border-line bg-panel px-3 py-2" />
+                  <input name="expires" type="date" className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm shadow-sm transition hover:border-brand/40 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15" />
                 </label>
               </div>
               <Field name="password" type="password" label="Confirm with master password" required autoComplete="current-password" />
@@ -206,7 +201,7 @@ export default function Access() {
             <form onSubmit={simulate} className="flex flex-wrap items-end gap-3">
               <label className="space-y-1 text-sm">
                 <span className="block font-medium">Could {email(selected)} use…</span>
-                <select name="permission" aria-label="Simulate permission" className="rounded-md border border-line bg-panel px-3 py-2">
+                <select name="permission" aria-label="Simulate permission" className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm shadow-sm transition hover:border-brand/40 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15">
                   {adminPerms.map((p) => (
                     <option key={p.key} value={p.key}>
                       {p.key}
@@ -222,12 +217,12 @@ export default function Access() {
                   <strong>{sim.decision}</strong> — {sim.reason}
                 </p>
                 {sim.note && <p className="text-muted">{sim.note}</p>}
-                <pre className="overflow-x-auto rounded-md border border-line p-2 text-xs">{JSON.stringify(sim.trace, null, 2)}</pre>
+                <pre className="overflow-x-auto rounded-lg border border-line bg-raised p-3 font-mono text-xs">{JSON.stringify(sim.trace, null, 2)}</pre>
               </div>
             )}
           </Card>
         </>
       )}
-    </div>
+    </AppShell>
   );
 }

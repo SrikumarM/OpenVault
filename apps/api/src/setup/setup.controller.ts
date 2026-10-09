@@ -7,6 +7,7 @@ import { keyColumns } from "../auth/key-material";
 import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
+import { RbacService } from "../rbac/rbac.service";
 import { RedisService } from "../common/redis.service";
 
 const b = (s: string): Buffer => Buffer.from(s, "base64url");
@@ -17,6 +18,7 @@ export class SetupController {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly audit: AuditService,
+    private readonly rbac: RbacService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -62,6 +64,7 @@ export class SetupController {
       });
       const org = await tx.organization.create({ data: { nameCt: b(body.orgNameCt) } });
       await tx.membership.create({ data: { orgId: org.id, userId: user.id, isOwner: true } });
+      await this.rbac.ensureOrgRoles(org.id, tx);
       await this.audit.append(
         { actorId: user.id, action: "setup.completed", resource: `org:${org.id}`, outcome: "success", ip: req.ip },
         tx,

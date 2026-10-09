@@ -17,9 +17,22 @@ passwords or item contents.
 | `settings.registration.update` | allowed registration methods changed | new list |
 | `member.create` / `member.invite` | admin-created account / invitation issued | |
 | `vault.create` | vault created | |
+| `vault.rename` | vault renamed (the name itself is encrypted and not logged) | |
+| `vault.delete` | vault erased | `items`, `members` (counts) |
 | `vault.rotate_key` | vault key replaced | `keyVersion` |
 | `item.create` / `item.update` / `item.delete` | item written | |
-| `folder.create` / `folder.update` / `folder.delete` | folder written | |
+| `folder.create` / `folder.update` / `folder.delete` | folder written; delete moves it to the recycle bin | `items`, `folders` (counts, on delete) |
+| `template.create` / `template.update` / `template.delete` | template written | |
+| `template.assign` | vault or folder template set or cleared | `templateId` |
+| `session.revoke` | one of your sessions was ended | `current` |
+| `session.revoke_all` | all other sessions were ended | `revoked` |
+| `settings.security.update` | organization auto-lock limit changed | `maxIdleLockMinutes` |
+| `role.create` / `role.update` / `role.delete` | custom role written | `permissions` (count) |
+| `role.assign` | someone's roles replaced | `roles` (names) |
+| `item.history_clear` | all earlier versions of an item removed | `removed` |
+| `item.restore` / `folder.restore` | brought back from the recycle bin | `items`, `folders` (folders) |
+| `item.purge` / `folder.purge` / `trash.empty` | erased from the recycle bin for good | counts |
+| `trash.auto_purge` | retention period ended (no actor) | `items`, `folders` |
 | `sharing.create` | vault shared | `target`, `permissions`, `expiresAt` |
 | `sharing.revoke` | member removed | `target` |
 | `sharing.pending` | share stored for a user without an account | |

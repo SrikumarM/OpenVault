@@ -1,0 +1,80 @@
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
+import { AuditService } from "../audit/audit.service";
+import { APP_CONFIG, type AppConfig } from "../common/config";
+import { PrismaService } from "../common/prisma.service";
+
+const TICK_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Recycle bin housekeeping. Deleting only moves things to the bin (the ciphertext is kept, the server still cannot
+ * read it); this is where bin contents are erased for good, by hand or when the retention period ends.
+ */
+@Injectable()
+export class TrashService implements OnModuleInit, OnModuleDestroy {
+  private readonly log = new Logger(TrashService.name);
+  private timer?: NodeJS.Timeout;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+  ) {}
+
+  onModuleInit(): void {
+    if (this.config.NODE_ENV === "test") return; // tests call purgeExpired() themselves
+    this.timer = setInterval(() => void this.purgeExpired().catch((e) => this.log.warn(`bin cleanup failed: ${e instanceof Error ? e.message : "error"}`)), TICK_MS);
+    this.timer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  /** Erases binned items for good: their ciphertext, history and attachments. The tombstone stays so sync clients keep the deletion. */
+  async purgeItems(tx: Prisma.TransactionClient, itemIds: string[]): Promise<number> {
+    if (itemIds.length === 0) return 0;
+    await tx.itemVersion.deleteMany({ where: { itemId: { in: itemIds } } });
+    await tx.attachment.deleteMany({ where: { itemId: { in: itemIds } } });
+    const { count } = await tx.item.updateMany({ where: { id: { in: itemIds }, binned: true }, data: { binned: false, templateId: null } });
+    return count;
+  }
+
+  /** Erases binned folders: the encrypted name goes, the tombstone stays. */
+  async purgeFolders(tx: Prisma.TransactionClient, folderIds: string[]): Promise<number> {
+    if (folderIds.length === 0) return 0;
+    const { count } = await tx.folder.updateMany({ where: { id: { in: folderIds }, binned: true }, data: { binned: false, nameCt: Buffer.alloc(0) } });
+    return count;
+  }
+
+  /** Everything binned in a vault, or only what was deleted before `olderThan`. */
+  async purgeVault(tx: Prisma.TransactionClient, vaultId: string, olderThan?: Date): Promise<{ items: number; folders: number }> {
+    const when = olderThan ? { deletedAt: { lt: olderThan } } : {};
+    const items = await tx.item.findMany({ where: { vaultId, binned: true, ...when }, select: { id: true } });
+    const folders = await tx.folder.findMany({ where: { vaultId, binned: true, ...when }, select: { id: true } });
+    return {
+      items: await this.purgeItems(tx, items.map((i) => i.id)),
+      folders: await this.purgeFolders(tx, folders.map((f) => f.id)),
+    };
+  }
+
+  /** Run hourly. Returns how many things were erased. */
+  async purgeExpired(now = new Date()): Promise<number> {
+    const days = this.config.TRASH_RETENTION_DAYS;
+    if (days === 0) return 0;
+    const cutoff = new Date(now.getTime() - days * DAY_MS);
+    const vaults = await this.prisma.item.findMany({ where: { binned: true, deletedAt: { lt: cutoff } }, select: { vaultId: true }, distinct: ["vaultId"] });
+    const fvaults = await this.prisma.folder.findMany({ where: { binned: true, deletedAt: { lt: cutoff } }, select: { vaultId: true }, distinct: ["vaultId"] });
+    let total = 0;
+    for (const vaultId of new Set([...vaults, ...fvaults].map((v) => v.vaultId))) {
+      await this.prisma.$transaction(async (tx) => {
+        const r = await this.purgeVault(tx, vaultId, cutoff);
+        const n = r.items + r.folders;
+        if (n > 0) await this.audit.append({ actorId: null, action: "trash.auto_purge", resource: `vault:${vaultId}`, outcome: "success", detail: { items: r.items, folders: r.folders } }, tx);
+        total += n;
+      });
+    }
+    return total;
+  }
+}

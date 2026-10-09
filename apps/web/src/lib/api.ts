@@ -12,6 +12,11 @@ export class ApiError extends Error {
 }
 
 let csrfToken: string | null = null;
+let onUnauthenticated: (() => void) | null = null;
+/** Called when the server says there is no session any more (ended elsewhere, idle timeout, expired). */
+export const setUnauthenticatedHandler = (f: (() => void) | null) => {
+  onUnauthenticated = f;
+};
 export const setCsrf = (t: string | null) => {
   csrfToken = t;
 };
@@ -32,6 +37,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   const json = text ? (JSON.parse(text) as unknown) : undefined;
   if (!res.ok) {
     const err = (json as { error?: { code?: string; message?: string; details?: unknown } } | undefined)?.error;
+    if (err?.code === "UNAUTHENTICATED") onUnauthenticated?.();
     throw new ApiError(res.status, err?.code ?? "ERROR", err?.message ?? res.statusText, err?.details);
   }
   return json as T;

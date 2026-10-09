@@ -203,7 +203,7 @@ Name, type, OS, browser, last active, first seen, session association, trusted/u
 
 ### Recovery
 
-- Recovery must **not** bypass vault encryption: no "forgot password → server decrypts vault".
+- Recovery must **not** bypass vault encryption: no "forgot password â†’ server decrypts vault".
 - Recovery key: generate, verify, rotate; lost-key workflow; audit events.
 - Organization recovery is **opt-in escrow** with documented trade-offs.
 
@@ -268,9 +268,9 @@ Organization
 
 - Definition: name, label, type, description, required, hidden, secret, default, placeholder, validation, sort order, permissions.
 - Types: Text, Password, Secret, Notes, URL, Email, Phone, Number, Boolean, Date, DateTime, Select, Multi Select.
-- Levels: Vault → Folder → Item, with states **Inherited / Overridden / Locked / Required**, and the UI shows the source (for example "Inherited from Vault").
+- Levels: Vault â†’ Folder â†’ Item, with states **Inherited / Overridden / Locked / Required**, and the UI shows the source (for example "Inherited from Vault").
 - Required fields are validated in **both** frontend and backend.
-- Hidden ≠ unencrypted: hidden fields show `••••••••` with Reveal/Copy where permitted, and sensitive ones stay encrypted.
+- Hidden â‰  unencrypted: hidden fields show `â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢` with Reveal/Copy where permitted, and sensitive ones stay encrypted.
 - Permissions are independent: `custom_field.read | create | update | delete | reveal | copy`. A user can have `item.read` without `custom_field.reveal`.
 - Enforcement strength: in the MVP, `custom_field.reveal` is enforced by server policy and the UI. It becomes cryptographic for fields with their own key (see [Sharing](#12-sharing)).
 
@@ -299,7 +299,7 @@ User B: decrypt locally with own private key
 - Scopes: vault, folder, item, field.
 - **Field-level sharing model:** the MVP uses one DEK per item. Field-level permissions (reveal/copy/read) are enforced by server policy and the UI. This is not cryptographic, because a recipient who can decrypt the item can decrypt every field in it. Fields marked **separately shareable** get their own DEK (V2), which makes field-level access cryptographically enforced. The limitation is stated in `SHARING.md`.
 - Share permissions: read, edit, reveal field, copy field, share, delete, export.
-- Flow: select resource → recipient → permissions → optional expiry → invitation → recipient accepts → cryptographic access.
+- Flow: select resource â†’ recipient â†’ permissions â†’ optional expiry â†’ invitation â†’ recipient accepts â†’ cryptographic access.
 - Expiry: never / 1 hour / 1 day / 7 days / custom. **The server enforces it.**
 - Revocation: revoke, change permissions, extend expiry. Future versions become inaccessible; key rotation may be required. Documented limitation: **already-copied secrets cannot be remotely erased**.
 - External sharing: **disabled by default**; if enabled it needs org policy, step-up auth, expiry, recipient verification, limited permissions, and audit. No unauthenticated public password URLs.
@@ -375,7 +375,7 @@ Require MFA, recent auth for reveal, disable plaintext export, disable external 
 - Event catalog covers auth, vault, item (viewed/revealed/copied), sharing, permissions, import/export, security, settings. The catalog is maintained in `docs/AUDIT-EVENTS.md`.
 - Client-side events (reveal/copy) are reported by the client to an authenticated endpoint; this is best-effort and documented as such.
 - Search/filter by user, date, action, resource, organization, result, device, IP (where privacy policy allows), severity.
-- Log management (Settings → Logs): retention, categories, severity, archive, export, storage configuration. **Access to audit logs is itself audited.**
+- Log management (Settings â†’ Logs): retention, categories, severity, archive, export, storage configuration. **Access to audit logs is itself audited.**
 
 ---
 
@@ -483,10 +483,10 @@ Email is **optional**. Everything works without it (in-app notifications and cop
 |---|---|
 | Unit | Encryption/decryption, KDF, generator, permission and policy evaluation, custom-field validation, importers, conflict resolution |
 | Integration | Registration, login, passkeys, sessions, vault, sharing, permissions, import/export, audit, recovery |
-| E2E (Playwright) | Register → create vault/item → generate → save → lock/unlock → share → accept → change permission → revoke → import → export → logout → login |
+| E2E (Playwright) | Register â†’ create vault/item â†’ generate â†’ save â†’ lock/unlock â†’ share â†’ accept â†’ change permission â†’ revoke â†’ import â†’ export â†’ logout â†’ login |
 | Authorization | A cannot access B; viewer cannot edit; editor cannot reveal; revoked/expired shares denied; explicit deny; inheritance; field permissions; org isolation; temporary permissions expire; cache invalidation |
 | Security | XSS, CSRF, SQLi, IDOR, SSRF, session fixation/hijack, replay, brute force, rate-limit bypass, escalation, malformed/tampered ciphertext, invalid tags, malicious imports/attachments |
-| Other | Accessibility (axe + manual), performance at 100–50k items, backup/restore drills |
+| Other | Accessibility (axe + manual), performance at 100â€“50k items, backup/restore drills |
 
 Dependency security: `npm audit`, dependency scanning, Dependabot, secret scanning, container scanning, lockfiles; never commit secrets.
 
@@ -497,7 +497,7 @@ Dependency security: `npm audit`, dependency scanning, Dependabot, secret scanni
 - **Docker:** `Dockerfile.frontend`, `Dockerfile.backend`, `docker-compose.yml` (frontend, backend, PostgreSQL, Redis); multi-stage builds; non-root containers.
 - **Config:** `.env.example`; separate dev/test/staging/prod; validate configuration at startup; no real secrets in git.
 - **Reverse proxy and TLS** termination supported; no external vendor account needed.
-- **CI/CD:** PR → install, typecheck, lint, unit, integration, build, security scan. Main → build, test, container build, scan, deploy staging, smoke tests. Production deploy needs explicit approval.
+- **CI/CD:** PR â†’ install, typecheck, lint, unit, integration, build, security scan. Main â†’ build, test, container build, scan, deploy staging, smoke tests. Production deploy needs explicit approval.
 - **Monitoring:** API latency, error rate, auth failures, DB/Redis health, CPU/memory, traffic anomalies, rate-limit violations; health and readiness endpoints; no secrets in logs or metrics.
 - **Backups and DR:** encrypted DB backups, retention, restore testing; documented RPO/RTO, key handling, and DB/Redis/app recovery.
 
@@ -507,25 +507,25 @@ Dependency security: `npm audit`, dependency scanning, Dependabot, secret scanni
 
 ```text
 password-manager/
-├── apps/
-│   ├── web/            # Next.js (app, components, features, hooks, lib, stores, styles)
-│   └── api/            # NestJS (src/<modules>, test)
-├── packages/
-│   ├── crypto/
-│   ├── authorization/
-│   ├── validation/
-│   ├── shared-types/
-│   ├── api-client/
-│   └── importers/
-├── prisma/             # schema.prisma, migrations/
-├── tests/              # unit, integration, security, e2e
-├── docs/
-├── docker/
-├── .github/workflows/
-├── docker-compose.yml
-├── .env.example
-├── README.md
-└── LICENSE
+â”œâ”€â”€ apps/
+â”‚   â”œâ”€â”€ web/            # Next.js (app, components, features, hooks, lib, stores, styles)
+â”‚   â””â”€â”€ api/            # NestJS (src/<modules>, test)
+â”œâ”€â”€ packages/
+â”‚   â”œâ”€â”€ crypto/
+â”‚   â”œâ”€â”€ authorization/
+â”‚   â”œâ”€â”€ validation/
+â”‚   â”œâ”€â”€ shared-types/
+â”‚   â”œâ”€â”€ api-client/
+â”‚   â””â”€â”€ importers/
+â”œâ”€â”€ prisma/             # schema.prisma, migrations/
+â”œâ”€â”€ tests/              # unit, integration, security, e2e
+â”œâ”€â”€ docs/
+â”œâ”€â”€ docker/
+â”œâ”€â”€ .github/workflows/
+â”œâ”€â”€ docker-compose.yml
+â”œâ”€â”€ .env.example
+â”œâ”€â”€ README.md
+â””â”€â”€ LICENSE
 ```
 
 Adjust if architectural analysis shows a better layout.
@@ -584,9 +584,9 @@ Before writing application code, produce: system architecture, threat model, key
 CRUD working is not "done". The project is complete only when all of the following hold.
 
 - [ ] **Security:** threat model and crypto architecture documented; no plaintext vault secrets server-side; recovery documented; secure auth, passkeys, sessions, devices, rate limiting, XSS/CSRF protections, IDOR tests, centralized authorization, security headers
-- [ ] **Vault:** all item types, TOTP, attachments, custom fields, folders, tags, favorites, version history, trash
+- [ ] **Vault:** all item types, TOTP, attachments, custom fields, folders, tags, favorites, version history, trash _(done so far: attachments, version history, recycle bin, folders, tags, favorites, expiry, custom fields via templates, passphrase generator)_
 - [ ] **Sharing:** vault/folder/item/field sharing, key envelopes, invitations, expiry, revocation, audit
-- [ ] **Permissions:** menu/page/resource/action/field levels, explicit deny, inheritance, temporary permissions, roles, teams, user grants, simulator, risk levels, step-up auth
+- [ ] **Permissions:** menu/page/resource/action/field levels, explicit deny, inheritance, temporary permissions, roles, teams, user grants, simulator, risk levels, step-up auth _(done so far: database-driven menu, built-in and custom roles, grants, simulator, risk levels, step-up; teams are not built yet)_
 - [ ] **Generator:** dedicated menu, secure generation, templates and template permissions, item-creation integration
 - [ ] **Dashboard and Security Center:** statistics, activity, quick actions, security score
 - [ ] **Audit:** complete, secret-free, append-only, searchable, retention, export, log management, audit access audited
@@ -599,7 +599,7 @@ CRUD working is not "done". The project is complete only when all of the followi
 
 ## 28. Open Decisions
 
-Decided: license Apache-2.0; field sharing is per-item DEK with policy-level field permissions in the MVP (per-field keys in V2); mRemoteNG via CLI as an External Tool; portable Windows app in .NET; registration methods are selectable (§8).
+Decided: license Apache-2.0; field sharing is per-item DEK with policy-level field permissions in the MVP (per-field keys in V2); mRemoteNG via CLI as an External Tool; portable Windows app in .NET; registration methods are selectable (Â§8).
 
 Still open:
 

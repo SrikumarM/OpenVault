@@ -59,6 +59,7 @@ export class AttachmentsController {
   private async liveAttachment(id: string) {
     const a = await this.prisma.attachment.findUnique({ where: { id } });
     if (!a || a.deletedAt) throw notFound();
+    await this.liveItem(a.itemId); // files of an item in the recycle bin are not reachable
     return a;
   }
 

@@ -1,20 +1,22 @@
 import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { evaluate, PERMISSIONS, type Grant, type Result, type Scope } from "@pm/authorization";
 import { PrismaService } from "../common/prisma.service";
+import { BASELINE_ROLE_KEY, roleAssignable } from "../rbac/system-roles";
 
-const OWNER_PREFIXES = ["vault.", "folder.", "item.", "custom_field.", "sharing."];
+const OWNER_PREFIXES = ["vault.", "folder.", "item.", "template.", "custom_field.", "sharing."];
 const OWNER_EXTRA = ["export.execute", "export.encrypted", "export.plaintext"];
 const OWNER_PERMISSIONS = [...PERMISSIONS.keys()].filter(
   (k) => OWNER_PREFIXES.some((p) => k.startsWith(p)) || OWNER_EXTRA.includes(k),
 );
 
 // Organization owners administer people and settings but are deliberately NOT given access to vault contents.
-const ORG_EXCLUDED_PREFIXES = ["vault.", "folder.", "item.", "custom_field.", "sharing.", "export."];
+const ORG_EXCLUDED_PREFIXES = ["vault.", "folder.", "item.", "template.", "custom_field.", "sharing.", "export."];
 const ORG_OWNER_PERMISSIONS = [...PERMISSIONS.keys()].filter((k) => !ORG_EXCLUDED_PREFIXES.some((p) => k.startsWith(p)));
 
 /** Actions that need a recent re-authentication (docs/AUTHORIZATION.md section 6). */
 const STEP_UP_PERMISSIONS = [
   "settings.registration.manage",
+  "security.manage",
   "role.create",
   "role.update",
   "role.delete",
@@ -106,6 +108,8 @@ export class AccessService {
     if (membership.isOwner && ORG_OWNER_PERMISSIONS.includes(permission)) {
       grants.push({ permission, effect: "ALLOW", scope: { type: "organization", id: membership.orgId } });
     }
+    const fromRole = await this.roleGrant(membership, permission);
+    if (fromRole) grants.push(fromRole);
     const result = evaluate({
       permission,
       chain: [{ type: "organization", id: membership.orgId }],
@@ -118,6 +122,68 @@ export class AccessService {
     }
     if (result.decision !== "ALLOWED") throw new ForbiddenException({ code: "PERMISSION_DENIED", message: "Permission denied" });
     return membership.orgId;
+  }
+
+  /**
+   * A role is a bundle of organization permissions. Every active member has the Member role, plus whatever they were
+   * given. A role grant is an ordinary ALLOW at the organization scope, so an explicit DENY still beats it.
+   */
+  private async roleGrant(membership: { id: string; orgId: string }, permission: string): Promise<Grant | null> {
+    if (!roleAssignable(permission)) return null; // vault contents never come from a role
+    const hit = await this.prisma.rolePermission.findFirst({
+      where: { permission, role: { orgId: membership.orgId, OR: [{ key: BASELINE_ROLE_KEY }, { members: { some: { membershipId: membership.id } } }] } },
+      select: { roleId: true },
+    });
+    return hit ? { id: `role:${hit.roleId}`, permission, effect: "ALLOW", scope: { type: "organization", id: membership.orgId } } : null;
+  }
+
+  /**
+   * Every organization-level permission this person holds right now, ignoring the "recently confirmed" requirement
+   * (a menu should show what they can do after confirming). Used to build the menu and to stop role editors from giving
+   * away more than they have.
+   */
+  async orgPermissions(userId: string): Promise<{ orgId: string | null; isOwner: boolean; permissions: Set<string> }> {
+    const membership = await this.prisma.membership.findFirst({ where: { userId, suspendedAt: null } });
+    if (!membership) return { orgId: null, isOwner: false, permissions: new Set() };
+    const [rows, roleRows] = await Promise.all([
+      this.prisma.grant.findMany({ where: { userId } }),
+      this.prisma.rolePermission.findMany({
+        where: { role: { orgId: membership.orgId, OR: [{ key: BASELINE_ROLE_KEY }, { members: { some: { membershipId: membership.id } } }] } },
+        select: { permission: true },
+      }),
+    ]);
+    const viaRole = new Set(roleRows.map((r) => r.permission));
+    const org: Scope = { type: "organization", id: membership.orgId };
+    const held = new Set<string>();
+    for (const permission of PERMISSIONS.keys()) {
+      if (!roleAssignable(permission)) continue;
+      const grants: Grant[] = rows
+        .filter((g) => g.permission === permission)
+        .map((g) => ({ id: g.id, permission: g.permission, effect: g.effect, scope: { type: g.scopeType as Scope["type"], id: g.scopeId }, validFrom: g.validFrom, expiresAt: g.expiresAt }));
+      if (membership.isOwner && ORG_OWNER_PERMISSIONS.includes(permission)) grants.push({ permission, effect: "ALLOW", scope: org });
+      if (viaRole.has(permission)) grants.push({ permission, effect: "ALLOW", scope: org });
+      if (evaluate({ permission, chain: [org], grants }).decision === "ALLOWED") held.add(permission);
+    }
+    return { orgId: membership.orgId, isOwner: membership.isOwner, permissions: held };
+  }
+
+  /** Which of these permissions does the person hold in this vault? Never throws; a stranger holds none. */
+  async vaultPermissions(userId: string, vaultId: string, permissions: string[]): Promise<Set<string>> {
+    const vault = await this.prisma.vault.findUnique({ where: { id: vaultId }, select: { id: true, ownerId: true, orgId: true } });
+    const member = !!vault && (vault.ownerId === userId || (await this.prisma.keyEnvelope.count({ where: { vaultId, userId } })) > 0);
+    if (!vault || !member) return new Set();
+    const rows = await this.prisma.grant.findMany({ where: { userId, permission: { in: permissions } } });
+    const chain: Scope[] = [{ type: "vault", id: vault.id }];
+    if (vault.orgId) chain.push({ type: "organization", id: vault.orgId });
+    const held = new Set<string>();
+    for (const permission of new Set(permissions)) {
+      const grants: Grant[] = rows
+        .filter((g) => g.permission === permission)
+        .map((g) => ({ id: g.id, permission: g.permission, effect: g.effect, scope: { type: g.scopeType as Scope["type"], id: g.scopeId }, validFrom: g.validFrom, expiresAt: g.expiresAt }));
+      if (vault.ownerId === userId && OWNER_PERMISSIONS.includes(permission)) grants.push({ permission, effect: "ALLOW", scope: { type: "vault", id: vault.id } });
+      if (evaluate({ permission, chain, grants }).decision === "ALLOWED") held.add(permission);
+    }
+    return held;
   }
 
   /** Folder and its ancestors, nearest first. Bounded to stop cycles from looping forever. */
@@ -166,6 +232,8 @@ export class AccessService {
       if (membership.isOwner && ORG_OWNER_PERMISSIONS.includes(permission)) {
         grants.push({ permission, effect: "ALLOW", scope: { type: "organization", id: membership.orgId } });
       }
+      const fromRole = await this.roleGrant(membership, permission);
+      if (fromRole) grants.push(fromRole);
     }
     const result = evaluate({ permission, chain, grants, policies: { stepUpPermissions: STEP_UP_PERMISSIONS, stepUpWindowSeconds: STEP_UP_WINDOW_SECONDS }, actor: { stepUpAt: null } });
     return note ? { ...result, note } : result;

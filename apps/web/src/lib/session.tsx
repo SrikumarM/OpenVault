@@ -12,12 +12,10 @@ import {
   type UnlockedAccount,
 } from "@pm/crypto";
 import { startAuthentication } from "@simplewebauthn/browser";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, ApiError, setCsrf } from "./api";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { api, ApiError, setCsrf, setUnauthenticatedHandler } from "./api";
+import { useAutoLock, type AutoLock } from "./autolock";
 import { getWithPrf } from "./webauthn-prf";
-
-/** Idle time before keys are dropped from memory. */
-const AUTO_LOCK_MS = 5 * 60 * 1000;
 
 interface State {
   status: "loading" | "anonymous" | "locked" | "unlocked";
@@ -27,6 +25,10 @@ interface State {
 }
 
 interface Ctx extends State {
+  autoLock: AutoLock;
+  /** The vault the app is working in. Kept for this browser tab only. */
+  activeVault: OpenedVault | null;
+  setActiveVault(id: string): void;
   login(email: string, password: string, totp?: string): Promise<void>;
   loginWithPasskey(email: string, password: string): Promise<void>;
   /** No password: the passkey proves who you are and, through PRF, also opens the vault. */
@@ -48,6 +50,9 @@ export const useSession = (): Ctx => {
 interface ServerVault {
   id: string;
   metaCt: string;
+  templateId?: string | null;
+  owner?: boolean;
+  members?: number;
   envelopes: { keyVersion: number; envelope: string }[];
 }
 
@@ -58,7 +63,23 @@ async function loadVaults(account: UnlockedAccount): Promise<OpenedVault[]> {
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State>({ status: "loading", vaults: [] });
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      setActiveId(window.sessionStorage.getItem("pm.vault"));
+    } catch {
+      /* no storage: the first vault is used */
+    }
+  }, []);
+  const setActiveVault = useCallback((id: string) => {
+    setActiveId(id);
+    try {
+      window.sessionStorage.setItem("pm.vault", id);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const activeVault = state.vaults.find((v) => v.id === activeId) ?? state.vaults[0] ?? null;
 
   // Existing cookie session after a reload: keys are gone, so ask for the password again.
   useEffect(() => {
@@ -74,20 +95,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setState((s) => (s.status === "unlocked" ? { status: "locked", email: s.email, vaults: [] } : s));
   }, []);
 
+  const autoLock = useAutoLock(state.status === "unlocked", lock);
+
+  // The server ended the session (signed out elsewhere, idle too long): go back to the sign-in screen.
   useEffect(() => {
-    if (state.status !== "unlocked") return;
-    const reset = () => {
-      clearTimeout(timer.current);
-      timer.current = setTimeout(lock, AUTO_LOCK_MS);
-    };
-    const events = ["pointerdown", "keydown", "visibilitychange"] as const;
-    events.forEach((e) => window.addEventListener(e, reset));
-    reset();
-    return () => {
-      clearTimeout(timer.current);
-      events.forEach((e) => window.removeEventListener(e, reset));
-    };
-  }, [state.status, lock]);
+    setUnauthenticatedHandler(() => {
+      setCsrf(null);
+      setState((s) => (s.status === "anonymous" ? s : { status: "anonymous", vaults: [] }));
+    });
+    return () => setUnauthenticatedHandler(null);
+  }, []);
 
   const adopt = useCallback(async (email: string, csrf: string, account: UnlockedAccount) => {
     setCsrf(csrf);
@@ -173,7 +190,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setState({ status: "anonymous", vaults: [] });
   }, []);
 
-  const value = useMemo(() => ({ ...state, login, loginWithPasskey, signInWithPasskey, unlock, adopt, lock, logout, reloadVaults }), [state, login, loginWithPasskey, signInWithPasskey, unlock, adopt, lock, logout, reloadVaults]);
+  const value = useMemo(() => ({ ...state, autoLock, activeVault, setActiveVault, login, loginWithPasskey, signInWithPasskey, unlock, adopt, lock, logout, reloadVaults }), [state, autoLock, activeVault, setActiveVault, login, loginWithPasskey, signInWithPasskey, unlock, adopt, lock, logout, reloadVaults]);
   return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;
 }
 

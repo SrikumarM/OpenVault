@@ -144,3 +144,21 @@ A passkey signature carries no key material, so a passkey alone cannot decrypt a
 - Sign-in: `POST /auth/passkeys/login/options` returns a challenge plus the salts; the assertion must carry user verification; the reply includes the envelope; the browser derives the key from the PRF output, opens AK and then unwraps the private key with AK.
 - Passkeys without PRF support remain second-factor-only.
 - **Trade-offs**: sign-in is as strong as the authenticator and its PIN/biometric. It replaces password plus second factor with a single, phishing-resistant, user-verified factor. Whoever can unlock that authenticator can open the vault. Changing the master password does not affect the passkey envelope (AK does not change); removing the passkey does. Step-up for sensitive actions still uses the master password.
+
+## Item history and the recycle bin
+
+An update does not re-encrypt anything the server holds: the row as it was (wrapped item key, payload, key version, revision) is copied to an `ItemVersion` row, so the server only stores more ciphertext. Each revision has its own item key and the AAD binds the item id and the revision, so a stored version opens with the vault key version it was wrapped under and cannot be passed off as another revision. Restoring an old version means the client decrypts it and writes it as a new revision.
+
+Deleting moves the live row's ciphertext to an `ItemVersion` row of kind `DELETE` and wipes the item row. The item keeps its revision on purpose: restoring copies the stored ciphertext back, and that ciphertext is only valid at the revision it was written for. A folder in the bin keeps its encrypted name and revision for the same reason.
+
+**Key rotation** (removing a member) re-wraps every history and bin row with the new vault key, and the names of folders in the bin, in the same request as the live items. Without that, a removed member's old key would still open deleted or earlier data that is "in the bin". Purging is the only way old ciphertext leaves the database.
+
+## Templates and item payload
+
+A template (`packages/crypto/src/template.ts`) is a name and a list of fields (`id`, `label`, `kind`, `required`, `sensitive`, `default`, `options`). It is encrypted as one blob with the vault key, AAD `template|<id>|<revision>`; the key version is read from the `kid` header, as for folder names. Because the revision is bound, an update re-encrypts, and key rotation re-encrypts every live template.
+
+Item payloads gain optional fields, all inside the encrypted JSON: `tags`, `favorite`, `expiresAt`, and `values` (field id to value) for items that follow a template. Old items without them decrypt with defaults. The server learns only the clear `templateId` on the item, which says which template an item uses but not what the fields are called.
+
+## Passphrases
+
+`generatePassphrase` draws words uniformly (rejection sampling, no modulo bias) from the 1296-word EFF short list (10.3 bits per word; CC BY 3.0 US, EFF). Entropy is reported as words x 10.34 bits, plus the draw of the digit position and value when a number is added; capitalising and the separator add nothing. `estimateEntropyBits` for a typed password is pool size x length with repeated characters discounted. It is a guide and cannot see dictionary words.

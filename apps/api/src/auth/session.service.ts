@@ -1,10 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
-import { Injectable } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import type { Session, User } from "@prisma/client";
+import { APP_CONFIG, type AppConfig } from "../common/config";
 import { PrismaService } from "../common/prisma.service";
 
 export const SESSION_COOKIE = "pm_session";
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+/** `lastSeenAt` is refreshed at most this often, so reads do not turn into writes. */
+const TOUCH_EVERY_MS = 60_000;
 
 export type ActiveSession = Session & { user: User };
 
@@ -12,15 +15,18 @@ const hashToken = (token: string): string => createHash("sha256").update(token).
 
 @Injectable()
 export class SessionService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+  ) {}
 
   /** Returns the raw cookie token (shown once) and the CSRF token. Only a hash of the token is stored. */
-  async create(userId: string): Promise<{ token: string; csrfToken: string; expiresAt: Date }> {
+  async create(userId: string, meta: { userAgent?: string; ip?: string } = {}): Promise<{ token: string; csrfToken: string; expiresAt: Date }> {
     const token = randomBytes(32).toString("base64url");
     const csrfToken = randomBytes(32).toString("base64url");
     const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
     await this.prisma.session.create({
-      data: { userId, tokenHash: hashToken(token), csrfSecret: csrfToken, expiresAt },
+      data: { userId, tokenHash: hashToken(token), csrfSecret: csrfToken, expiresAt, userAgent: meta.userAgent?.slice(0, 255), ip: meta.ip?.slice(0, 64) },
     });
     return { token, csrfToken, expiresAt };
   }
@@ -33,6 +39,15 @@ export class SessionService {
     });
     if (!session || session.revokedAt || session.expiresAt <= new Date()) return null;
     if (session.user.status !== "ACTIVE") return null;
+
+    // Idle timeout: a session nobody has used for a while is ended, so a forgotten browser does not stay signed in.
+    const idleMs = this.config.SESSION_IDLE_TIMEOUT_MINUTES * 60_000;
+    const idle = Date.now() - session.lastSeenAt.getTime();
+    if (idleMs > 0 && idle > idleMs) {
+      await this.revoke(session.id);
+      return null;
+    }
+    if (idle > TOUCH_EVERY_MS) await this.prisma.session.update({ where: { id: session.id }, data: { lastSeenAt: new Date() } }).catch(() => undefined);
     return session;
   }
 

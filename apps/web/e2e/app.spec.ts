@@ -33,8 +33,7 @@ async function signIn(page: Page, who: { email: string; password: string }, code
 // A full page load drops the in-memory keys, so move around the app with its own links.
 async function go(page: Page, href: string) {
   if (new URL(page.url()).pathname === href) return;
-  if (href !== "/vault" && new URL(page.url()).pathname !== "/vault") await page.getByRole("link", { name: "Back to vault" }).click();
-  await (href === "/vault" ? page.getByRole("link", { name: "Back to vault" }) : page.locator(`a[href="${href}"]`)).first().click();
+  await page.getByRole("navigation", { name: "Main" }).locator(`a[href="${href}"]`).click();
   await expect(page).toHaveURL(new RegExp(href + "$"));
 }
 
@@ -149,6 +148,265 @@ test("create, lock, unlock, edit, search and delete a login", async ({ page }) =
   await expect(page.getByText("Router (home)")).toHaveCount(0);
 });
 
+test("history keeps earlier versions and the recycle bin brings a deleted login back", async ({ page }) => {
+  await signIn(page, OWNER);
+
+  // the login deleted in the previous test is in the recycle bin, not gone
+  await page.getByRole("tab", { name: "Recycle bin" }).click();
+  await expect(page.getByText("Router (home)")).toBeVisible();
+  await page.getByRole("button", { name: "Restore" }).click();
+  await expect(page.getByText(/Restored "Router \(home\)"/)).toBeVisible();
+  await page.getByRole("tab", { name: "Logins" }).click();
+  await expect(page.getByText("Router (home)")).toBeVisible();
+
+  // two more edits, then look at the history
+  await page.getByRole("button", { name: "Edit" }).click();
+  await field(page, "Password").fill("second-password-AAA");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Edit" }).click();
+  await field(page, "Password").fill("third-password-BBB");
+  await field(page, "Title").fill("Router (office)");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Edit" }).click();
+  const history = page.locator("section").filter({ has: page.getByRole("heading", { name: "History" }) });
+  await expect(history.getByRole("button", { name: "Restore this version" })).toHaveCount(3);
+
+  // the oldest version is the original login: restoring it brings back the first title
+  await history.getByRole("button", { name: "Restore this version" }).last().click();
+  await expect(field(page, "Title")).toHaveValue("Router");
+  await expect(history.getByRole("button", { name: "Restore this version" })).toHaveCount(4);
+
+  // deleting and erasing for good
+  await page.getByRole("button", { name: "Cancel" }).click();
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("tab", { name: "Recycle bin" }).click();
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Delete permanently" }).click();
+  await expect(page.getByText("The recycle bin is empty", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Logins" }).click();
+});
+
+test("a template gives a folder its own fields, locks once items use it, and folders go to the bin as a batch", async ({ page }) => {
+  await signIn(page, OWNER);
+
+  // design a template from a blank start
+  await page.getByRole("tab", { name: "Templates" }).click();
+  await page.getByRole("button", { name: "New template" }).click();
+  await page.getByRole("button", { name: "Blank template" }).click();
+  await page.getByLabel("Template name").fill("Server login");
+  await page.getByLabel("Label of field 1").fill("Host");
+  await page.getByRole("button", { name: "Add field" }).click();
+  await page.getByLabel("Label of field 2").fill("Root password");
+  await page.getByLabel("Type of field 2").selectOption("password");
+  await page.getByRole("button", { name: "Add field" }).click();
+  await page.getByLabel("Label of field 3").fill("Environment");
+  await page.getByLabel("Type of field 3").selectOption("select");
+  await page.getByLabel("Choices of field 3").fill("prod\nstaging");
+  await page.getByRole("button", { name: "Save template" }).click();
+  await expect(page.getByText('Saved the template "Server login".')).toBeVisible();
+  await expect(page.getByText("unused", { exact: true })).toBeVisible();
+
+  // a folder that uses it
+  await page.getByRole("tab", { name: "Logins" }).click();
+  await page.getByRole("button", { name: "New folder", exact: true }).click();
+  await page.getByLabel("New folder name").fill("Servers");
+  await page.getByLabel("New folder name").press("Enter");
+  await page.getByRole("button", { name: "Servers", exact: true }).click();
+  await page.getByLabel("Template of folder Servers").selectOption({ label: "Server login" });
+  await expect(page.getByTitle("Template: Server login")).toBeVisible(); // the assignment has been saved and reloaded
+
+  // new items there show the template's fields instead of the classic login form
+  await page.getByRole("button", { name: "New login" }).click();
+  await expect(page.getByRole("heading", { name: "New Server login" })).toBeVisible();
+  await expect(page.getByLabel("Username")).toHaveCount(0);
+  await field(page, "Title").fill("Prod DB");
+  await field(page, "Host").fill("db1.internal");
+  await page.getByRole("button", { name: "Generator options for Root password" }).click();
+  await page.getByRole("tab", { name: "passphrase" }).click();
+  await expect(field(page, "Root password")).toHaveValue(/^[a-z]+(-[a-z]+)+$/);
+  await page.getByLabel("Environment").selectOption("staging");
+  await page.getByLabel("Tags").fill("db");
+  await page.getByLabel("Tags").press("Enter");
+  await page.getByLabel("Expires on").fill("2020-01-01");
+  await page.getByRole("button", { name: "Favorite", exact: true }).click();
+  await page.getByRole("button", { name: "Save" }).click();
+
+  const row = page.getByRole("listitem").filter({ hasText: "Prod DB" });
+  await expect(row.getByText("db1.internal")).toBeVisible();
+  await expect(row.getByText("Server login", { exact: true })).toBeVisible();
+  await expect(row.getByText("Expired")).toBeVisible();
+  await expect(row.getByText("db", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: /Remove Prod DB from favorites/ })).toBeVisible();
+
+  // the template and the folder's choice are now frozen
+  await page.getByLabel("Template of folder Servers").selectOption({ label: "No template (classic login)" });
+  await expect(page.getByRole("navigation", { name: "Browse items" }).getByRole("alert")).toContainText("can only be changed while");
+  await page.getByRole("tab", { name: "Templates" }).click();
+  await expect(page.getByText("used by 1 item")).toBeVisible();
+  await page.getByRole("button", { name: "View" }).click();
+  await expect(page.getByText(/can no longer be changed/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save template" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.getByRole("button", { name: "Delete" })).toBeDisabled();
+  await page.getByRole("tab", { name: "Logins" }).click();
+
+  // duplicate keeps the template
+  await row.getByRole("button", { name: "Duplicate" }).click();
+  await expect(page.getByText("Prod DB (copy)")).toBeVisible();
+
+  // deleting the folder takes everything in it to the bin together
+  await page.getByRole("button", { name: "Servers", exact: true }).hover();
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Delete folder Servers" }).click();
+  await expect(page.getByRole("button", { name: "Servers", exact: true })).toHaveCount(0); // the delete has finished
+  await page.getByRole("tab", { name: "Recycle bin" }).click();
+  await expect(page.getByText("Prod DB (copy)")).toBeVisible();
+  await expect(page.getByText("with folder Servers")).toHaveCount(2);
+  await page.getByRole("listitem").filter({ hasText: "Folder ·" }).getByRole("button", { name: "Restore" }).click();
+  await expect(page.getByText(/Restored the folder "Servers"/)).toBeVisible();
+  await expect(page.getByText("The recycle bin is empty", { exact: true })).toBeVisible();
+
+  // clean up: erase everything, after which the template is free to delete
+  await page.getByRole("tab", { name: "Logins" }).click();
+  await page.getByRole("button", { name: "Servers", exact: true }).hover();
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Delete folder Servers" }).click();
+  await expect(page.getByRole("button", { name: "Servers", exact: true })).toHaveCount(0); // the delete has finished
+  await page.getByRole("tab", { name: "Recycle bin" }).click();
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Empty bin" }).click();
+  await expect(page.getByText("The recycle bin is empty", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Templates" }).click();
+  await expect(page.getByText("unused", { exact: true })).toBeVisible();
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText('Deleted "Server login".')).toBeVisible();
+  await page.getByRole("tab", { name: "Logins" }).click();
+});
+
+test("the vault locks itself after a quiet period, with a warning first", async ({ page }) => {
+  await signIn(page, OWNER);
+
+  // the setting lives on this device
+  await go(page, "/settings");
+  const auto = page.locator("section").filter({ has: page.getByRole("heading", { name: "Auto-lock" }) });
+  await auto.getByLabel("Lock the vault after").selectOption("15");
+  expect(await page.evaluate(() => JSON.parse(window.localStorage.getItem("pm.autolock") ?? "{}").minutes)).toBe(15);
+
+  // a very short period (12 s), written the way the settings page stores it; a reload locks, so unlock again
+  await page.evaluate(() => window.localStorage.setItem("pm.autolock", JSON.stringify({ minutes: 0.2, lockWhenHidden: false, hiddenMinutes: 1 })));
+  await page.reload();
+  await expect(page.getByText("Vault locked")).toBeVisible();
+  await field(page, "Master password").fill(OWNER.password);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  await expectVault(page);
+
+  // close to the limit a warning appears, and "Stay unlocked" restarts the clock
+  await expect(page.getByRole("alertdialog", { name: "Auto-lock warning" })).toBeVisible();
+  await page.getByRole("button", { name: "Stay unlocked" }).click();
+  await expect(page.getByRole("alertdialog", { name: "Auto-lock warning" })).toHaveCount(0);
+
+  // left alone, it locks and asks for the master password again
+  await expect(page.getByText("Vault locked")).toBeVisible({ timeout: 40_000 });
+  await expect(page).toHaveURL(/\/login$/);
+});
+
+test("you can see where you are signed in, end other sessions, and an organization can cap the auto-lock", async ({ page, browser }) => {
+  await signIn(page, OWNER);
+  await go(page, "/settings");
+  const card = page.locator("section").filter({ has: page.getByRole("heading", { name: "Devices and sessions" }) });
+
+  // earlier tests left sessions open: start from a clean slate by ending them all
+  await card.getByLabel(/^Confirm with master password to end other sessions/).fill(OWNER.password);
+  await card.getByRole("button", { name: "End all other sessions" }).click();
+  await expect(card.getByText(/^Ended \d+ other sessions?\.$/)).toBeVisible();
+  await expect(card.getByRole("listitem")).toHaveCount(1);
+
+  const second = await newPage(browser);
+  await signIn(second, OWNER);
+  await go(page, "/vault");
+  await go(page, "/settings");
+  await expect(card.getByRole("listitem")).toHaveCount(2);
+  await expect(card.getByText("this device")).toBeVisible();
+
+  await card.getByRole("button", { name: "End session" }).click();
+  await expect(card.getByText(/Ended the session on/)).toBeVisible();
+  await expect(card.getByRole("listitem")).toHaveCount(1);
+  await second.reload(); // the other browser finds out the next time it talks to the server
+  await expect(second).toHaveURL(/\/login$/);
+  await expect(second.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+
+  // ending all the others asks for the master password
+  const third = await newPage(browser);
+  await signIn(third, OWNER);
+  await go(page, "/vault");
+  await go(page, "/settings");
+  await card.getByLabel(/^Confirm with master password to end other sessions/).fill(OWNER.password);
+  await card.getByRole("button", { name: "End all other sessions" }).click();
+  await expect(card.getByText("Ended 1 other session.")).toBeVisible();
+  await third.reload();
+  await expect(third).toHaveURL(/\/login$/);
+
+  // an organization limit narrows what people can choose, and can be lifted again
+  const auto = page.locator("section").filter({ has: page.getByRole("heading", { name: "Auto-lock" }) });
+  await expect(auto.getByRole("option", { name: "Never without activity" })).toHaveCount(1);
+  await auto.getByLabel("Longest auto-lock anyone may choose").selectOption("5");
+  await auto.getByLabel(/^Confirm with master password \(auto-lock limit\)/).fill(OWNER.password);
+  await auto.getByRole("button", { name: "Save limit" }).click();
+  await expect(auto.getByText(/Nobody can choose a longer auto-lock than 5 minutes/)).toBeVisible();
+  await expect(auto.getByRole("option", { name: "Never without activity" })).toHaveCount(0);
+  await expect(auto.getByRole("option", { name: "1 hour without activity" })).toHaveCount(0);
+  await auto.getByLabel("Longest auto-lock anyone may choose").selectOption("0");
+  await auto.getByLabel(/^Confirm with master password \(auto-lock limit\)/).fill(OWNER.password);
+  await auto.getByRole("button", { name: "Save limit" }).click();
+  await expect(auto.getByText("The organization no longer limits the auto-lock.")).toBeVisible();
+  await expect(auto.getByRole("option", { name: "Never without activity" })).toHaveCount(1);
+});
+
+test("a person can keep several vaults, switch between them, rename one and delete it", async ({ page }) => {
+  await signIn(page, OWNER);
+  const vaultSelect = page.getByLabel("Active vault");
+  const chosen = vaultSelect.locator("option:checked");
+
+  // a second vault, with its own items
+  await page.getByRole("button", { name: "New vault", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Create a vault" });
+  await dialog.getByLabel("Name of the new vault").fill("Work");
+  await dialog.getByRole("button", { name: "Create vault" }).click();
+  await expect(chosen).toHaveText("Work");
+  await expect(page.getByRole("heading", { name: "Work", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "New login" }).click();
+  await field(page, "Title").fill("Work only");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Work only")).toBeVisible();
+
+  // the other vault does not see it
+  await vaultSelect.selectOption({ label: "Personal" });
+  await expect(page.getByRole("heading", { name: "Personal", exact: true })).toBeVisible();
+  await expect(page.getByText("Work only")).toHaveCount(0);
+  await vaultSelect.selectOption({ label: "Work" });
+  await expect(page.getByText("Work only")).toBeVisible();
+
+  // rename it
+  await page.getByRole("tab", { name: "Vault settings" }).click();
+  await field(page, "Vault name").fill("Work stuff");
+  await page.getByRole("button", { name: "Rename" }).click();
+  await expect(page.getByText('The vault is now called "Work stuff".')).toBeVisible();
+  await expect(chosen).toHaveText("Work stuff");
+  await expect(page.getByRole("heading", { name: "Work stuff", exact: true })).toBeVisible();
+
+  // delete needs the exact name and the master password; the app falls back to the other vault
+  const danger = page.getByRole("button", { name: "Delete vault permanently" });
+  await expect(danger).toBeDisabled();
+  await field(page, "Type the vault name").fill("Work stuff");
+  await page.getByLabel(/^Master password \(to delete the vault\)/).fill(OWNER.password);
+  await danger.click();
+  await expect(vaultSelect.locator("option")).toHaveCount(1);
+  await expect(chosen).toHaveText("Personal");
+  await expect(page.getByRole("heading", { name: "Personal", exact: true })).toBeVisible();
+});
+
 test("the password is never stored in readable form on the server", async ({ page, request }) => {
   await signIn(page, OWNER);
   await page.getByRole("button", { name: "New login" }).click();
@@ -220,11 +478,15 @@ test("owner invites Bob, shares the vault read-only, then removes him", async ({
   await bob.getByRole("button", { name: /^Notifications/ }).click();
   await bob.getByLabel("Vault").selectOption({ index: 0 });
   await expect(bob.getByText("Leak check")).toBeVisible();
-  // read-only: no write permission, so saving a new item is refused
-  await bob.getByRole("button", { name: "New login" }).click();
-  await field(bob, "Title").fill("Not allowed");
-  await bob.getByRole("button", { name: "Save" }).click();
-  await expect(bob.getByRole("alert")).toBeVisible();
+  // read-only: he may look and reveal, but the screen offers nothing that changes or manages (the server refuses it too)
+  const leak = bob.getByRole("listitem").filter({ hasText: "Leak check" });
+  await expect(leak.getByRole("button", { name: "Show" })).toBeVisible();
+  await expect(leak.getByRole("button", { name: "Copy" })).toBeVisible();
+  for (const name of ["Edit", "Delete", "Duplicate"]) await expect(leak.getByRole("button", { name })).toHaveCount(0);
+  await expect(bob.getByRole("button", { name: "New login" })).toHaveCount(0);
+  await expect(bob.getByRole("tab", { name: "Templates" })).toHaveCount(0);
+  await expect(bob.getByRole("tab", { name: "Recycle bin" })).toHaveCount(0);
+  await expect(bob.getByRole("heading", { name: "Sharing" })).toHaveCount(0);
 
   // owner removes Bob; the vault key is rotated and the owner still reads everything
   page.once("dialog", (d) => d.accept());
@@ -243,6 +505,52 @@ test("owner invites Bob, shares the vault read-only, then removes him", async ({
   const owners = await page.request.get("/api/v1/vaults");
   const ownerVault = ((await owners.json()).vaults as { id: string }[])[0]!.id;
   expect(ids).not.toContain(ownerVault);
+});
+
+test("an administrator gives Bob a role and his menu changes without signing in again", async ({ page, browser }) => {
+  await signIn(page, OWNER);
+  const bob = await newPage(browser);
+  await signIn(bob, BOB);
+  const menu = (p: Page) => p.getByRole("navigation", { name: "Main" });
+  const refreshMenu = (p: Page) => p.evaluate(() => window.dispatchEvent(new Event("focus"))); // the app also does this every minute
+  await expect(menu(bob).getByRole("link", { name: "Settings", exact: true })).toBeVisible();
+  await expect(menu(bob).getByRole("link", { name: "Audit", exact: true })).toHaveCount(0);
+  await expect(menu(bob).getByRole("link", { name: "Roles", exact: true })).toHaveCount(0);
+
+  // the owner makes a role that can read the audit log
+  await go(page, "/access/roles");
+  await expect(page.getByRole("heading", { name: "Roles", exact: true })).toBeVisible();
+  await expect(page.getByText("built in", { exact: true })).toHaveCount(3); // Admin, Auditor and Member
+  await page.getByLabel(/^Confirm with master password/).fill(OWNER.password);
+  await page.getByRole("button", { name: "New role" }).click();
+  await page.getByLabel("Role name").fill("Log reader");
+  for (const key of ["logs.menu.view", "logs.read", "audit.read"]) await page.getByRole("checkbox", { name: new RegExp("^" + key.replaceAll(".", "\\.") + " ") }).check();
+  await expect(page.getByText("3 selected.")).toBeVisible();
+  await page.getByRole("button", { name: "Save role" }).click();
+  await expect(page.getByText('Created the role "Log reader".')).toBeVisible();
+
+  // a role cannot carry access to vault contents: those permissions are not even offered
+  await page.getByRole("button", { name: "Edit Log reader" }).click();
+  await expect(page.getByLabel(/^item\.read/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  // give it to Bob; his menu gains Audit the next time the app asks, and the page works
+  await page.getByRole("button", { name: "Change roles of bob@example.com" }).click();
+  await page.getByRole("checkbox", { name: "Log reader" }).check();
+  await page.getByRole("button", { name: "Save roles" }).click();
+  await expect(page.getByText("Updated the roles of bob@example.com.")).toBeVisible();
+  await refreshMenu(bob);
+  await menu(bob).getByRole("link", { name: "Audit", exact: true }).click();
+  await expect(bob.getByRole("heading", { name: "Audit log" })).toBeVisible();
+  await expect(menu(bob).getByRole("link", { name: "Roles", exact: true })).toHaveCount(0); // role.read is not in the role
+
+  // delete the role: it disappears from his menu again, and the page he is on sends him somewhere he may go
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Delete role Log reader" }).click();
+  await expect(page.getByText('Deleted the role "Log reader".')).toBeVisible();
+  await refreshMenu(bob);
+  await expect(menu(bob).getByRole("link", { name: "Audit", exact: true })).toHaveCount(0);
+  await expect(bob).toHaveURL(/\/(dashboard|vault)$/);
 });
 
 test("an attachment is encrypted in the browser, downloads back intact, and can be deleted", async ({ page }) => {

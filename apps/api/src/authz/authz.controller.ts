@@ -49,8 +49,20 @@ export class AuthzController {
   @Get("members")
   async members(@Req() req: AuthedRequest) {
     const orgId = await this.access.requireOrg(req.session.userId, "member.read");
-    const rows = await this.prisma.membership.findMany({ where: { orgId }, include: { user: { select: { id: true, email: true, status: true } } } });
-    return { members: rows.map((m) => ({ userId: m.userId, email: m.user.email, status: m.user.status, owner: m.isOwner, suspended: !!m.suspendedAt })) };
+    const rows = await this.prisma.membership.findMany({
+      where: { orgId },
+      include: { user: { select: { id: true, email: true, status: true } }, roles: { include: { role: { select: { id: true, name: true } } } } },
+    });
+    return {
+      members: rows.map((m) => ({
+        userId: m.userId,
+        email: m.user.email,
+        status: m.user.status,
+        owner: m.isOwner,
+        suspended: !!m.suspendedAt,
+        roles: m.roles.map((r) => ({ id: r.role.id, name: r.role.name })),
+      })),
+    };
   }
 
   @Get("grants")

@@ -1,9 +1,10 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { Button, Card, ErrorText } from "@/components/ui";
+import { Download, ShieldCheck } from "lucide-react";
+import { AppShell } from "@/components/app-shell";
+import { Badge, Button, Card, ErrorText, Notice, PageHeader } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { RetentionCard } from "./retention";
@@ -56,50 +57,48 @@ export default function Audit() {
 
   if (status !== "unlocked") return null;
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-4">
-      <header className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Audit log</h1>
-        <Link href="/vault" className="text-sm underline">
-          Back to vault
-        </Link>
-      </header>
+    <AppShell>
+      <PageHeader title="Audit log" subtitle="A tamper-evident record of security-relevant actions." />
       <ErrorText error={error} />
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <label className="flex items-center gap-2">
-          <input type="checkbox" checked={failuresOnly} onChange={(e) => setFailuresOnly(e.target.checked)} /> Failures only
+        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-panel px-3 py-2 shadow-sm hover:border-brand/40">
+          <input type="checkbox" className="accent-brand" checked={failuresOnly} onChange={(e) => setFailuresOnly(e.target.checked)} /> Failures only
         </label>
-        <Button variant="ghost" onClick={verify}>
+        <Button variant="soft" icon={ShieldCheck} onClick={verify}>
           Verify integrity
         </Button>
-        <a className="underline" href="/api/v1/audit/export?limit=500">
-          Download CSV
+        <a
+          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-panel px-3.5 py-2 text-sm font-medium shadow-sm transition hover:border-brand/40 hover:bg-brand-soft hover:text-brand"
+          href="/api/v1/audit/export?limit=500"
+        >
+          <Download className="h-4 w-4" aria-hidden /> Download CSV
         </a>
       </div>
       {integrity && (
-        <p role="status" className="rounded-md border border-line bg-panel p-3 text-sm">
-          {integrity}
-        </p>
+        <Notice tone="ok">{integrity}</Notice>
       )}
       <Card>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="text-muted">
+            <thead className="text-xs uppercase tracking-wide text-muted">
               <tr>
-                <th className="py-1 pr-3">Time</th>
-                <th className="pr-3">Who</th>
-                <th className="pr-3">Action</th>
-                <th className="pr-3">Result</th>
-                <th>IP</th>
+                <th className="py-2 pr-3 font-semibold">Time</th>
+                <th className="pr-3 font-semibold">Who</th>
+                <th className="pr-3 font-semibold">Action</th>
+                <th className="pr-3 font-semibold">Result</th>
+                <th className="font-semibold">IP</th>
               </tr>
             </thead>
             <tbody>
               {events.map((e) => (
-                <tr key={e.seq} className="border-t border-line">
-                  <td className="py-1 pr-3 whitespace-nowrap">{new Date(e.at).toLocaleString()}</td>
+                <tr key={e.seq} className="border-t border-line transition hover:bg-brand-soft/50">
+                  <td className="whitespace-nowrap py-2.5 pr-3 text-muted">{new Date(e.at).toLocaleString()}</td>
                   <td className="pr-3">{e.actor ?? "-"}</td>
-                  <td className="pr-3">{e.action}</td>
-                  <td className={e.outcome === "failure" ? "pr-3 text-danger" : "pr-3"}>{e.outcome}</td>
-                  <td>{e.ip ?? "-"}</td>
+                  <td className="pr-3 font-mono text-xs">{e.action}</td>
+                  <td className="pr-3">
+                    <Badge tone={e.outcome === "failure" ? "danger" : "ok"}>{e.outcome}</Badge>
+                  </td>
+                  <td className="font-mono text-xs text-muted">{e.ip ?? "-"}</td>
                 </tr>
               ))}
             </tbody>
@@ -112,6 +111,6 @@ export default function Audit() {
         )}
       </Card>
       <RetentionCard />
-    </div>
+    </AppShell>
   );
 }

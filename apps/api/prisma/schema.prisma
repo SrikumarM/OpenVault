@@ -35,6 +35,8 @@ model InstanceSettings {
   id                  Int      @id @default(1)
   setupCompleted      Boolean  @default(false)
   registrationMethods String[] @default(["invite"])
+  // Upper limit, in minutes, for the idle auto-lock people may choose. Null = no limit.
+  maxIdleLockMinutes  Int?
   updatedAt           DateTime @updatedAt
 }
 
@@ -85,6 +87,9 @@ model Session {
   expiresAt  DateTime
   stepUpAt   DateTime?
   revokedAt  DateTime?
+  // Shown in the session list so people can recognise and end sessions they do not know.
+  userAgent  String?
+  ip         String?
 
   @@index([userId])
 }
@@ -125,6 +130,8 @@ model Membership {
   // The member's Account Key sealed to the org Escrow Key. Present only if the member chose to enrol.
   escrowEnvelope   Bytes?
   escrowEnrolledAt DateTime?
+  // Roles given on top of the Member role that everyone in the organization has.
+  roles            MemberRole[]
 
   @@unique([orgId, userId])
 }
@@ -136,14 +143,79 @@ model Team {
   name  String
 }
 
+// A named set of organization-level permissions. System roles (admin, auditor, member) are kept in step with the code at
+// startup and cannot be edited; custom roles are made by administrators. Roles never carry access to vault contents.
 model Role {
-  id     String       @id @default(uuid())
-  orgId  String
-  org    Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  name   String
-  system Boolean      @default(false)
+  id          String           @id @default(uuid())
+  orgId       String
+  org         Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name        String
+  key         String?
+  description String?
+  system      Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  permissions RolePermission[]
+  members     MemberRole[]
 
   @@unique([orgId, name])
+  @@unique([orgId, key])
+}
+
+model RolePermission {
+  roleId     String
+  role       Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission String
+
+  @@id([roleId, permission])
+}
+
+model MemberRole {
+  membershipId String
+  membership   Membership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  roleId       String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now())
+
+  @@id([membershipId, roleId])
+  @@index([roleId])
+}
+
+enum ResourceType {
+  MENU
+  SUBMENU
+  TAB
+  ACTION
+}
+
+enum ResourceAccess {
+  VIEW
+  MANAGE
+}
+
+enum ResourceScope {
+  ORG
+  VAULT
+}
+
+// The menu tree of the app: menus, sub-menus, tabs and actions as an adjacency list. Each node names the permission that
+// decides whether a user sees it. The web app builds its navigation from what the server returns for the signed-in user.
+model Resource {
+  id         String         @id @default(uuid())
+  key        String         @unique
+  parentId   String?
+  parent     Resource?      @relation("ResourceTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children   Resource[]     @relation("ResourceTree")
+  type       ResourceType
+  label      String
+  route      String?
+  icon       String?
+  sortOrder  Int            @default(0)
+  permission String?
+  access     ResourceAccess @default(VIEW)
+  scope      ResourceScope  @default(ORG)
+  active     Boolean        @default(true)
+
+  @@index([parentId])
 }
 
 // One row = one rule from docs/AUTHORIZATION.md. Role and team grants expand to users upstream.
@@ -173,6 +245,10 @@ model Vault {
   metaCt    Bytes // encrypted name/description
   folders   Folder[]
   items     Item[]
+  itemVersions ItemVersion[]
+  templates Template[]
+  // Template used by items that are not in a folder with its own template. Only an empty vault may change it.
+  templateId String?
   envelopes KeyEnvelope[]
   attachments Attachment[]
 }
@@ -201,6 +277,27 @@ model Folder {
   seq       Int       @default(0) // vault change counter value of the last write
   updatedAt DateTime  @default(now()) @updatedAt
   deletedAt DateTime?
+  // Recycle bin: a deleted folder keeps its ciphertext (and revision) while binned; purging wipes it.
+  binned        Boolean @default(false)
+  deleteBatchId String?
+  deletedBy     String?
+  // Template for items in this folder and below (unless a deeper folder has its own). Only an empty subtree may change it.
+  templateId    String?
+
+  @@index([vaultId, seq])
+  @@index([vaultId, binned])
+}
+
+// A user-defined list of fields for items. The definition (name included) is ciphertext under the vault key.
+model Template {
+  id           String    @id @default(uuid())
+  vaultId      String
+  vault        Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  definitionCt Bytes
+  revision     Int       @default(1)
+  seq          Int       @default(0)
+  updatedAt    DateTime  @default(now()) @updatedAt
+  deletedAt    DateTime?
 
   @@index([vaultId, seq])
 }
@@ -219,8 +316,42 @@ model Item {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   deletedAt  DateTime? // tombstone
+  // Recycle bin: the ciphertext of a binned item lives in its ItemVersion(DELETE) row; purging removes that.
+  binned        Boolean @default(false)
+  deleteBatchId String?
+  deletedBy     String?
+  // Clear reference to the template whose fields this item's payload uses. It cannot change after creation.
+  templateId    String?
 
   @@index([vaultId, seq])
+  @@index([vaultId, binned])
+  @@index([templateId])
+}
+
+enum ItemVersionReason {
+  UPDATE
+  DELETE
+}
+
+// Earlier ciphertext of an item: the row as it was just before an update, or just before it moved to the recycle bin.
+// The server only stores it; opening it needs the vault key, as for the live row.
+model ItemVersion {
+  id         String            @id @default(uuid())
+  itemId     String
+  vaultId    String
+  vault      Vault             @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  revision   Int
+  keyVersion Int
+  wrappedDek Bytes
+  payloadCt  Bytes
+  folderId   String?
+  reason     ItemVersionReason
+  batchId    String?
+  createdBy  String
+  createdAt  DateTime          @default(now())
+
+  @@index([itemId, revision])
+  @@index([vaultId, reason])
 }
 
 model Invitation {

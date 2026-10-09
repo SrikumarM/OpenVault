@@ -70,7 +70,7 @@ export function MfaCard() {
     <Card title="Two-step verification">
       <ErrorText error={error} />
       {backup && (
-        <div className="mb-3 rounded-md border border-line p-3 text-sm">
+        <div className="mb-3 rounded-xl border border-line bg-raised p-4 text-sm">
           <p className="mb-2 font-medium">Backup codes (shown once). Each works one time if you lose your phone.</p>
           <ul className="grid grid-cols-2 gap-1 font-mono">
             {backup.map((c) => (
@@ -85,8 +85,8 @@ export function MfaCard() {
       {pending ? (
         <form onSubmit={confirm} className="space-y-3 text-sm">
           <p>Add this key to your authenticator app, then enter the 6-digit code it shows.</p>
-          <code className="block break-all rounded-md border border-line p-2">{pending.secret}</code>
-          <a href={pending.otpauthUri} className="underline">
+          <code className="block break-all rounded-lg bg-panel p-2 font-mono text-xs">{pending.secret}</code>
+          <a href={pending.otpauthUri} className="font-medium text-brand hover:underline">
             Open in authenticator app
           </a>
           <Field name="code" label="Code" inputMode="numeric" required autoComplete="one-time-code" />

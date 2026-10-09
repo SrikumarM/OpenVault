@@ -145,7 +145,7 @@ export class AuthController implements OnModuleInit {
   }
 
   private async startSession(user: User, req: Request, res: Response, detail?: Record<string, string>) {
-    const { token, csrfToken } = await this.sessions.create(user.id);
+    const { token, csrfToken } = await this.sessions.create(user.id, { userAgent: req.headers["user-agent"], ip: req.ip });
     await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "success", ip: req.ip, ...(detail ? { detail } : {}) });
     res.cookie(SESSION_COOKIE, token, {
       httpOnly: true,
@@ -301,8 +301,17 @@ export class AuthController implements OnModuleInit {
 
   @Get("me")
   @UseGuards(SessionGuard)
-  me(@Req() req: AuthedRequest) {
-    return { user: { id: req.session.user.id, email: req.session.user.email }, csrfToken: req.session.csrfSecret };
+  async me(@Req() req: AuthedRequest) {
+    const membership = await this.prisma.membership.findFirst({
+      where: { userId: req.session.userId, suspendedAt: null },
+      include: { roles: { include: { role: { select: { name: true } } } } },
+    });
+    return {
+      user: { id: req.session.user.id, email: req.session.user.email },
+      csrfToken: req.session.csrfSecret,
+      organization: membership ? { id: membership.orgId, owner: membership.isOwner, roles: ["Member", ...membership.roles.map((r) => r.role.name)] } : null,
+      permVersion: req.session.user.permVersion,
+    };
   }
 
   @Post("logout")

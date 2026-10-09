@@ -53,6 +53,8 @@ Registered in code and seeded to the database. Format: `<resource>.<action>`. Ne
 | `folder.delete` | M | `custom_field.read` | M |
 | `folder.share` | H | `custom_field.create/update/delete` | M |
 | `custom_field.reveal` | H | `custom_field.copy` | H |
+| `item.history_read`, `item.restore` | M | `item.purge` | H |
+| `template.read` | L | `template.manage` | M |
 | `generator.menu.view`, `generator.use` | L | `generator.template.create/read/update/delete/use` | L |
 | `sharing.menu.view`, `sharing.read` | L | `sharing.create/update` | H |
 | `sharing.revoke` | M | `organization.menu.view/read` | L |
@@ -98,3 +100,19 @@ An admin chooses a user, a resource, and an action. The engine returns `ALLOWED 
 ## 9. Required tests
 
 User A cannot access User B; viewer cannot edit; editor cannot reveal; revoked and expired grants deny; explicit deny beats allow at any scope; inheritance works down the chain; field permissions work; organization isolation; team permissions; temporary grants expire; permission changes invalidate caches. These are the Phase 7 gate and run on every PR.
+
+## 10. Roles and the menu
+
+**Roles.** A role is a named set of organization-level permissions (`Role`, `RolePermission`, `MemberRole`). Every active member has the built-in **Member** role (use the app, manage your own account); administrators give others more, either a built-in role (**Auditor**: read the audit log and see who has which role; **Admin**: everything assignable except critical permissions) or a custom role. Built-in roles are re-synced from `apps/api/src/rbac/system-roles.ts` at startup, so editing them in the database has no lasting effect. Organization owners (the `Membership.isOwner` flag) hold every organization permission and are not part of the role model.
+
+**How a role enters the algorithm.** A role does not add a second kind of decision. For a person, each role they hold becomes an `ALLOW` grant at the organization scope for each permission in it (in the trace as `role:<id>`), exactly like an individual grant. Section 3 is unchanged: an explicit `DENY` beats a role, and no grant means denied.
+
+**What a role can never hold.** Permissions that open vault contents come from sharing a vault, which needs a key envelope the administrator does not have. Roles are handed out by administrators, so they may not carry `vault.`, `folder.`, `item.`, `template.`, `custom_field.`, `sharing.` or `export.` permissions (the `*.menu.view` ones, which only show a menu, are fine). `POST /roles` and `PATCH /roles/:id` reject them with `NOT_ASSIGNABLE`.
+
+**No escalation.** Putting a permission into a role, or giving someone a role that holds it, needs you to hold that permission yourself (`ESCALATION`); you cannot give yourself more roles (`SELF_ESCALATION`). All role changes need step-up (`role.create`, `role.update`, `role.delete`, `role.assign` are critical) and are audited.
+
+**The menu is data.** Menus, sub-menus, tabs and actions are rows of `Resource` (adjacency list: `parentId`, `type` MENU / SUBMENU / TAB / ACTION, `route`, `icon`, `sortOrder`, the `permission` that decides it, `access` VIEW / MANAGE, `scope` ORG / VAULT). The set is versioned with the code (`resource-tree.ts`) and written to the database at startup; nodes that disappear from the code are switched off. `GET /me/manifest` evaluates the person's permissions (organization level for `ORG` nodes, the vault they are working in for `VAULT` nodes), keeps what they may use, and drops headings left empty. The web app builds its sidebar and its buttons from that answer and refreshes it when the vault changes, when the tab is focused and every minute. A page that is not in the menu sends the person to the first page that is.
+
+**The menu is a convenience, not the lock.** Every route still checks the permission itself (`AccessService.require` / `requireOrg`, or `@RequireResource(key)` which looks the key up and runs the same check), so hiding a button never protects anything and showing one never grants anything.
+
+**What the server cannot enforce.** Items are encrypted in the browser, so the server cannot stop a client from displaying data it already has. The actions `vault.items.action.view_decrypted` and `...copy` therefore map to `item.read`: without it the server does not send the ciphertext or the key at all; with it, whether the app offers a "Show" button is up to the menu. Plaintext export is the exception that is enforced server-side (`export.plaintext`, step-up).

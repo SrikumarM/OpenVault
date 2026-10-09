@@ -1,16 +1,22 @@
 "use client";
 
 import { decryptExport, deriveLoginAuthKey, encryptExport, encryptItem, type EncryptedExport, type LoginKeys, type OpenedVault } from "@pm/crypto";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { Button, Card, ErrorText, Field } from "@/components/ui";
+import { AppShell } from "@/components/app-shell";
+import { Button, Card, ErrorText, Field, Notice, PageHeader } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { mapColumns, parseCsv, toCsv } from "@/lib/csv";
-import { fetchItems, type LoginData } from "@/lib/items";
+import { fromLoginRecord, loadVaultData, toLoginRecord, type LoginRecord } from "@/lib/items";
 import { useSession } from "@/lib/session";
 
-const FIELDS: (keyof LoginData)[] = ["title", "username", "password", "url", "notes"];
+const FIELDS: (keyof LoginRecord)[] = ["title", "username", "password", "url", "notes"];
+
+/** Every live item flattened to the classic columns, so templates export as ordinary logins. */
+async function exportRecords(vault: OpenedVault): Promise<LoginRecord[]> {
+  const d = await loadVaultData(vault);
+  return [...d.items.values()].map((r) => toLoginRecord(r, r.templateId ? (d.templates.get(r.templateId)?.def ?? null) : null));
+}
 
 function download(name: string, mime: string, body: string) {
   const url = URL.createObjectURL(new Blob([body], { type: mime }));
@@ -25,8 +31,7 @@ const msg = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Er
 
 export default function Transfer() {
   const router = useRouter();
-  const { status, vaults } = useSession();
-  const [vault, setVault] = useState<OpenedVault | null>(null);
+  const { status, activeVault: vault } = useSession();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,9 +39,6 @@ export default function Transfer() {
   useEffect(() => {
     if (status === "anonymous" || status === "locked") router.replace("/login");
   }, [status, router]);
-  useEffect(() => {
-    if (!vault && vaults[0]) setVault(vaults[0]);
-  }, [vault, vaults]);
 
   async function run(fn: () => Promise<string>) {
     setBusy(true);
@@ -57,7 +59,7 @@ export default function Transfer() {
     return run(async () => {
       const pw = String(f.get("password"));
       if (pw.length < 12) throw new Error("Use at least 12 characters for the export password.");
-      const items = [...(await fetchItems(vault!)).values()].map((r) => r.data);
+      const items = await exportRecords(vault!);
       await api("POST", `/vaults/${vault!.id}/transfers`, { kind: "export_encrypted", count: items.length });
       const file = await encryptExport(pw, { vault: vault!.meta.name, items });
       download("vault-export.pmx.json", "application/json", JSON.stringify(file));
@@ -71,7 +73,7 @@ export default function Transfer() {
     return run(async () => {
       const keys = await api<LoginKeys>("GET", "/auth/keys");
       await api("POST", "/auth/step-up", { authKey: await deriveLoginAuthKey(String(f.get("password")), keys.kdfSalt, keys.kdfParams) });
-      const items = [...(await fetchItems(vault!)).values()].map((r) => r.data);
+      const items = await exportRecords(vault!);
       await api("POST", `/vaults/${vault!.id}/transfers`, { kind: "export_plaintext", count: items.length });
       download("vault-export.csv", "text/csv", toCsv([FIELDS as string[], ...items.map((i) => FIELDS.map((k) => i[k]))]));
       return `Exported ${items.length} items as UNENCRYPTED CSV. Delete the file when you are done with it.`;
@@ -86,9 +88,9 @@ export default function Transfer() {
       if (!file || file.size === 0) throw new Error("Choose a file.");
       if (file.size > 20 * 1024 * 1024) throw new Error("File is too large.");
       const text = await file.text();
-      let records: LoginData[];
+      let records: LoginRecord[];
       if (file.name.endsWith(".json")) {
-        const dec = await decryptExport<{ items: LoginData[] }>(String(f.get("password")), JSON.parse(text) as EncryptedExport).catch(() => {
+        const dec = await decryptExport<{ items: LoginRecord[] }>(String(f.get("password")), JSON.parse(text) as EncryptedExport).catch(() => {
           throw new Error("Wrong password or damaged file.");
         });
         records = dec.items;
@@ -109,13 +111,15 @@ export default function Transfer() {
       await api("POST", `/vaults/${vault!.id}/transfers`, { kind: "import", count: records.length });
       const keyVersion = Math.max(...vault!.keys.keys());
       const vk = vault!.keys.get(keyVersion)!;
+      // When the vault has a default template, imported logins are spread over its fields.
+      const tpl = vault!.templateId ? ((await loadVaultData(vault!)).templates.get(vault!.templateId)?.def ?? null) : null;
       let done = 0;
       let failed = 0;
       for (const rec of records) {
         const id = crypto.randomUUID();
         try {
-          const enc = await encryptItem(vk, keyVersion, id, 1, { title: rec.title, username: rec.username, password: rec.password, url: rec.url, notes: rec.notes });
-          await api("POST", `/vaults/${vault!.id}/items`, { id, type: "login", folderId: null, ...enc });
+          const enc = await encryptItem(vk, keyVersion, id, 1, fromLoginRecord(rec, tpl));
+          await api("POST", `/vaults/${vault!.id}/items`, { id, type: tpl ? "custom" : "login", folderId: null, templateId: tpl ? vault!.templateId : null, ...enc });
           done++;
         } catch {
           failed++;
@@ -127,18 +131,11 @@ export default function Transfer() {
 
   if (status !== "unlocked" || !vault) return null;
   return (
-    <div className="mx-auto max-w-2xl space-y-4 p-4">
-      <header className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Import and export</h1>
-        <Link href="/vault" className="text-sm underline">
-          Back to vault
-        </Link>
-      </header>
+    <AppShell>
+      <PageHeader title="Import and export" subtitle="Move logins in from another manager, or take an encrypted copy out." />
       <ErrorText error={error} />
       {notice && (
-        <p role="status" className="rounded-md border border-line bg-panel p-3 text-sm">
-          {notice}
-        </p>
+        <Notice tone="ok">{notice}</Notice>
       )}
 
       <Card title="Import">
@@ -170,6 +167,6 @@ export default function Transfer() {
           </Button>
         </form>
       </Card>
-    </div>
+    </AppShell>
   );
 }

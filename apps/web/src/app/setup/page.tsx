@@ -46,9 +46,9 @@ export default function Setup() {
           <p className="mb-3 text-sm text-muted">
             This is the only way to regain access if you forget your master password. It is shown once and never stored on the server.
           </p>
-          <code className="block select-all break-all rounded-md border border-line p-3 text-sm">{recoveryKey}</code>
+          <code className="block select-all break-all rounded-xl border-2 border-dashed border-brand/40 bg-brand-soft p-4 font-mono text-sm font-semibold tracking-wide text-ink">{recoveryKey}</code>
           <label className="mt-4 flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> I have stored it somewhere safe
+            <input type="checkbox" className="h-4 w-4 accent-brand" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> I have stored it somewhere safe
           </label>
           <Button className="mt-4 w-full" disabled={!saved} onClick={() => router.replace("/vault")}>
             Continue

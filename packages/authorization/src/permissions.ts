@@ -10,8 +10,10 @@ const ENTRIES = [
   ...L("dashboard.view", "vault.menu.view", "vault.read", "folder.create", "folder.read"),
   ...M("vault.create", "vault.update", "folder.update", "folder.delete"),
   ...H("vault.delete", "vault.share", "folder.share"),
-  ...M("item.create", "item.read", "item.update"),
-  ...H("item.delete", "item.reveal", "item.copy", "item.share", "item.export"),
+  ...M("item.create", "item.read", "item.update", "item.history_read", "item.restore"),
+  ...H("item.delete", "item.purge", "item.reveal", "item.copy", "item.share", "item.export"),
+  ...L("template.read"),
+  ...M("template.manage"),
   ...M("custom_field.read", "custom_field.create", "custom_field.update", "custom_field.delete"),
   ...H("custom_field.reveal", "custom_field.copy"),
   ...L(

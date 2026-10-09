@@ -100,11 +100,17 @@ export const createVaultSchema = z
   .strict();
 export type CreateVaultRequest = z.infer<typeof createVaultSchema>;
 
+/** New encrypted vault name. `keyVersion` must be the current one, so a name sealed under an old key is never stored. */
+export const renameVaultSchema = z.object({ keyVersion: keyVersionSchema, metaCt: b64u(16, 8192) }).strict();
+export type RenameVaultRequest = z.infer<typeof renameVaultSchema>;
+
 export const createItemSchema = z
   .object({
     id: idSchema,
     type: typeSchema,
     folderId: idSchema.nullable().default(null),
+    /** Must be the template that applies where the item is created (folder, else vault, else none). */
+    templateId: idSchema.nullable().default(null),
     wrappedDek: b64u(32, 2048),
     payloadCt: b64u(16, MAX_ITEM_BYTES),
     keyVersion: keyVersionSchema,
@@ -126,6 +132,14 @@ export type UpdateItemRequest = z.infer<typeof updateItemSchema>;
 export const deleteSchema = z.object({ baseRevision: revisionSchema }).strict();
 export type DeleteRequest = z.infer<typeof deleteSchema>;
 
+/** Deleting a folder that still holds things needs `withContents`, which moves the whole subtree to the recycle bin. */
+export const deleteFolderSchema = z.object({ baseRevision: revisionSchema, withContents: z.boolean().default(false) }).strict();
+export type DeleteFolderRequest = z.infer<typeof deleteFolderSchema>;
+
+/** Restore an item from the recycle bin; `folderId` overrides where it goes (default: where it was, else the root). */
+export const restoreItemSchema = z.object({ folderId: idSchema.nullable().optional() }).strict();
+export type RestoreItemRequest = z.infer<typeof restoreItemSchema>;
+
 export const createFolderSchema = z
   .object({ id: idSchema, parentId: idSchema.nullable().default(null), nameCt: b64u(16, 4096) })
   .strict();
@@ -135,6 +149,19 @@ export const updateFolderSchema = z
   .object({ baseRevision: revisionSchema, parentId: idSchema.nullable().optional(), nameCt: b64u(16, 4096) })
   .strict();
 export type UpdateFolderRequest = z.infer<typeof updateFolderSchema>;
+
+export const MAX_TEMPLATE_BYTES = 32 * 1024;
+export const createTemplateSchema = z.object({ id: idSchema, definitionCt: b64u(16, MAX_TEMPLATE_BYTES) }).strict();
+export type CreateTemplateRequest = z.infer<typeof createTemplateSchema>;
+export const updateTemplateSchema = z.object({ baseRevision: revisionSchema, definitionCt: b64u(16, MAX_TEMPLATE_BYTES) }).strict();
+export type UpdateTemplateRequest = z.infer<typeof updateTemplateSchema>;
+/** Assign (or clear, with null) the template of a vault or folder. */
+export const assignTemplateSchema = z.object({ templateId: idSchema.nullable() }).strict();
+export type AssignTemplateRequest = z.infer<typeof assignTemplateSchema>;
+
+/** Organization limit for the idle auto-lock people can choose (minutes), or null for no limit. */
+export const securityPolicySchema = z.object({ maxIdleLockMinutes: z.number().int().min(1).max(1440).nullable() }).strict();
+export type SecurityPolicyRequest = z.infer<typeof securityPolicySchema>;
 
 export const changesQuerySchema = z
   .object({
@@ -236,6 +263,9 @@ export const rotateVaultSchema = z
       .array(z.object({ id: idSchema, baseRevision: revisionSchema, nameCt: b64u(16, 4096) }).strict())
       .max(20000),
     attachments: z.array(z.object({ id: idSchema, wrappedKey: b64u(32, 2048) }).strict()).max(20000).default([]),
+    templates: z.array(z.object({ id: idSchema, baseRevision: revisionSchema, definitionCt: b64u(16, MAX_TEMPLATE_BYTES) }).strict()).max(1000).default([]),
+    /** Item history and recycle-bin rows: only their wrapped item keys change. */
+    versions: z.array(z.object({ id: idSchema, wrappedDek: b64u(32, 2048) }).strict()).max(200000).default([]),
   })
   .strict();
 export type RotateVaultRequest = z.infer<typeof rotateVaultSchema>;
@@ -277,6 +307,30 @@ export const grantSchema = z
   })
   .strict();
 export type GrantRequest = z.infer<typeof grantSchema>;
+
+// ---- Roles and the menu ----
+
+export const roleSchema = z
+  .object({
+    name: z.string().trim().min(1).max(60),
+    description: z.string().trim().max(200).optional(),
+    permissions: z.array(permissionNameSchema).max(200),
+  })
+  .strict();
+export type RoleRequest = z.infer<typeof roleSchema>;
+export const rolePatchSchema = z
+  .object({
+    name: z.string().trim().min(1).max(60).optional(),
+    description: z.string().trim().max(200).optional(),
+    permissions: z.array(permissionNameSchema).max(200).optional(),
+  })
+  .strict();
+export type RolePatchRequest = z.infer<typeof rolePatchSchema>;
+export const assignRolesSchema = z.object({ roleIds: z.array(idSchema).max(50) }).strict();
+export type AssignRolesRequest = z.infer<typeof assignRolesSchema>;
+/** `vaultId` is the vault the person is working in; it decides which vault-level tabs and actions are allowed. */
+export const manifestQuerySchema = z.object({ vaultId: idSchema.optional() }).strict();
+export type ManifestQuery = z.infer<typeof manifestQuerySchema>;
 
 export const grantsQuerySchema = z.object({ userId: idSchema.optional() }).strict();
 export type GrantsQuery = z.infer<typeof grantsQuerySchema>;

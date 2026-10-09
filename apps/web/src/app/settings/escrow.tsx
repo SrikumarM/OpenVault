@@ -139,9 +139,9 @@ export function EscrowCard({ canAdmin }: { canAdmin: boolean }) {
         </p>
       )}
       {shown && (
-        <div role="alert" className="mb-3 space-y-1 rounded-md border border-line bg-panel p-3 text-sm">
+        <div role="alert" className="mb-3 space-y-1 rounded-xl border border-warn/40 bg-warn-soft p-4 text-sm">
           <p className="font-medium">{shown.title}</p>
-          <code className="block break-all text-xs">{shown.secret}</code>
+          <code className="block break-all rounded-lg bg-panel p-2 font-mono text-xs">{shown.secret}</code>
           <p className="text-muted">{shown.hint}</p>
           <Button type="button" variant="ghost" onClick={() => setShown(null)}>
             I stored it
@@ -196,7 +196,7 @@ export function EscrowCard({ canAdmin }: { canAdmin: boolean }) {
             <form onSubmit={recover} className="space-y-3">
               <label className="block space-y-1 text-sm">
                 <span className="font-medium">Member</span>
-                <select name="member" className="block w-full rounded-md border border-line bg-panel px-3 py-2 text-sm" required>
+                <select name="member" className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm shadow-sm transition hover:border-brand/40 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15" required>
                   {members
                     .filter((m) => m.enrolled)
                     .map((m) => (

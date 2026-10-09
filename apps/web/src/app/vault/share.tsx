@@ -2,7 +2,8 @@
 
 import { fromB64u, rotateVaultKey, sealVaultKeyFor, type OpenedVault } from "@pm/crypto";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Button, Card, ErrorText, Field } from "@/components/ui";
+import { Share2 } from "lucide-react";
+import { Avatar, Badge, Button, Card, ErrorText, Field, Notice, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useSession } from "@/lib/session";
 
@@ -25,7 +26,7 @@ const LEVELS: Record<string, { label: string; permissions: string[] }> = {
   read: { label: "Read only", permissions: ["vault.read", "folder.read", "item.read"] },
   edit: {
     label: "Read and edit",
-    permissions: ["vault.read", "folder.read", "item.read", "item.create", "item.update", "folder.create"],
+    permissions: ["vault.read", "folder.read", "item.read", "item.history_read", "item.create", "item.update", "folder.create"],
   },
 };
 
@@ -95,11 +96,13 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
       const remaining = (await api<{ members: Member[] }>("GET", `/vaults/${vault.id}/members`)).members;
       const items: { id: string; revision: number; keyVersion: number; wrappedDek: string }[] = [];
       const folders: { id: string; revision: number; nameCt: string }[] = [];
+      const templates: { id: string; revision: number; definitionCt: string }[] = [];
       let cursor = 0;
       for (;;) {
         const page = await api<{
           items: { id: string; revision: number; keyVersion: number; wrappedDek: string | null; deleted: boolean }[];
           folders: { id: string; revision: number; nameCt: string | null; deleted: boolean }[];
+          templates: { id: string; revision: number; definitionCt: string | null; deleted: boolean }[];
           cursor: number;
           hasMore: boolean;
         }>("GET", `/vaults/${vault.id}/changes?cursor=${cursor}&limit=200`);
@@ -113,17 +116,30 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
           if (at >= 0) folders.splice(at, 1);
           if (!f.deleted && f.nameCt) folders.push({ ...f, nameCt: f.nameCt });
         }
+        for (const t of page.templates) {
+          const at = templates.findIndex((x) => x.id === t.id);
+          if (at >= 0) templates.splice(at, 1);
+          if (!t.deleted && t.definitionCt) templates.push({ ...t, definitionCt: t.definitionCt });
+        }
         cursor = page.cursor;
         if (!page.hasMore) break;
       }
       const attachments = (await api<{ attachments: { id: string; keyVersion: number; wrappedKey: string; metaCt: string }[] }>("GET", `/vaults/${vault.id}/attachments`)).attachments;
+      // Item history and the recycle bin hold ciphertext under the old key too; it must move to the new key.
+      const extras = await api<{
+        versions: { id: string; itemId: string; revision: number; keyVersion: number; wrappedDek: string }[];
+        binnedFolders: { id: string; revision: number; nameCt: string }[];
+      }>("GET", `/vaults/${vault.id}/rotation-extras`);
+      folders.push(...extras.binnedFolders);
       const { request } = await rotateVaultKey({
         vaultId: vault.id,
         meta: vault.meta,
         keys: vault.keys,
         items,
         folders,
+        templates,
         attachments,
+        versions: extras.versions,
         members: remaining.map((r) => ({ userId: r.userId, publicKey: fromB64u(r.publicKey!) })),
         newKeyVersion: Math.max(...vault.keys.keys()) + 1,
       });
@@ -138,17 +154,20 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
 
   if (!members) return null;
   return (
-    <Card title="Sharing">
+    <Card title="Sharing" icon={Share2}>
       <ErrorText error={error} />
-      {notice && <p role="status" className="mb-2 text-sm text-ok">{notice}</p>}
-      <ul className="mb-4 space-y-1 text-sm">
+      {notice && <Notice tone="ok" className="mb-3">{notice}</Notice>}
+      <ul className="mb-4 divide-y divide-line text-sm">
         {members.map((m) => (
-          <li key={m.userId} className="flex items-center justify-between gap-2">
-            <span className="min-w-0 truncate">
-              {m.email} {m.owner && <span className="text-muted">(owner)</span>}
+          <li key={m.userId} className="flex items-center justify-between gap-3 py-2">
+            <span className="flex min-w-0 items-center gap-2.5">
+              <Avatar name={m.email} size="sm" />
+              <span className="truncate">
+                {m.email} {m.owner && <Badge tone="brand">owner</Badge>}
+              </span>
             </span>
             {!m.owner && (
-              <Button variant="ghost" onClick={() => remove(m)}>
+              <Button variant="ghost" size="sm" onClick={() => remove(m)}>
                 Remove
               </Button>
             )}
@@ -157,11 +176,11 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
       </ul>
 
       {found ? (
-        <div className="space-y-3 rounded-md border border-line p-3 text-sm">
+        <div className="space-y-3 rounded-xl border border-warn/30 bg-warn-soft p-4 text-sm">
           <p>
             Share with <strong>{found.email}</strong>. Check this fingerprint with them over another channel:
           </p>
-          <code className="block break-all">{found.publicKeyFingerprint}</code>
+          <code className="block break-all rounded-lg bg-panel p-2.5 font-mono text-xs">{found.publicKeyFingerprint}</code>
           <div className="flex gap-2">
             <Button onClick={confirmShare}>It matches, share</Button>
             <Button variant="ghost" onClick={() => setFound(null)}>
@@ -175,7 +194,7 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
           <div className="flex flex-wrap items-end gap-3">
             <label className="space-y-1 text-sm">
               <span className="block font-medium">Access</span>
-              <select value={level} onChange={(e) => setLevel(e.target.value)} className="rounded-md border border-line bg-panel px-3 py-2">
+              <select value={level} onChange={(e) => setLevel(e.target.value)} className={inputClass}>
                 {Object.entries(LEVELS).map(([k, v]) => (
                   <option key={k} value={k}>
                     {v.label}
@@ -185,7 +204,7 @@ export function SharePanel({ vault }: { vault: OpenedVault }) {
             </label>
             <label className="space-y-1 text-sm">
               <span className="block font-medium">Expires (optional)</span>
-              <input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} className="rounded-md border border-line bg-panel px-3 py-2" />
+              <input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} className={inputClass} />
             </label>
             <Button type="submit">Find</Button>
           </div>

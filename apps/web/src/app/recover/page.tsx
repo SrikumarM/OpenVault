@@ -41,7 +41,7 @@ export default function Recover() {
       <Centered>
         <Card title="Password reset">
           <p className="mb-4 text-sm">Your master password was changed and all sessions were signed out. Your data is untouched.</p>
-          <Link href="/login" className="text-sm underline">
+          <Link href="/login" className="text-sm font-medium text-brand hover:underline">
             Sign in
           </Link>
         </Card>
@@ -60,7 +60,7 @@ export default function Recover() {
           <Button type="submit" className="w-full" disabled={busy}>
             {busy ? "Working…" : "Reset password"}
           </Button>
-          <Link href="/login" className="block text-center text-sm underline">
+          <Link href="/login" className="block text-center text-sm font-medium text-brand hover:underline">
             Back to sign in
           </Link>
         </form>

@@ -99,7 +99,7 @@ export default function Login() {
               {locked ? "Unlock with a passkey" : "Sign in with a passkey"}
             </Button>
           )}
-          <Link href="/recover" className="block text-center text-sm underline">
+          <Link href="/recover" className="block text-center text-sm font-medium text-brand hover:underline">
             Forgot your master password?
           </Link>
           {locked && (

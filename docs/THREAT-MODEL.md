@@ -57,3 +57,34 @@ Local malware reading IPC or memory, impersonation of the local CLI or agent, UR
 ## 6. Review
 
 Re-review at each phase boundary and before release. Findings are tracked in `SECURITY.md`.
+
+## Item history and recycle bin
+
+- **Deleted is not gone until purged.** A deleted item, and every earlier version of an item, stays in the database as ciphertext (history: `ITEM_HISTORY_MAX` versions; bin: `TRASH_RETENTION_DAYS`). Someone who obtains the vault key (a current member, or a removed member holding an old key and old ciphertext they downloaded earlier) can read it. Rotation protects data from the moment of removal, as before. Teams that need passwords gone at once should empty the bin or set a short retention.
+- **History access is a separate permission** (`item.history_read`, not in the "Read only" share level) because old versions often hold old passwords.
+- **Purge is permanent** and audited. The server cannot tell what is in the bin, only how many rows there are.
+
+## Templates
+
+- **Visible to the server:** which items share a template (the clear `templateId`), how many templates exist, and when they change. **Not visible:** template names and field names, which are encrypted, and any value.
+- **Locking is server-enforced but only by counting.** The server cannot validate what a template contains, so a malicious or buggy client could write an item whose payload does not match its template. That affects only the user's own forms (extra or missing fields are ignored or shown empty), never the server's integrity.
+- **Required fields and kinds are client-side checks.** They guide people; they do not protect data.
+
+## Idle sessions and auto-lock
+
+- **Two clocks.** The browser removes the vault keys after a quiet period (the part that protects a forgotten open tab, because the keys never leave the tab). The server ends sessions nobody used for an hour, which limits what a stolen cookie can do. Neither replaces the other: a locked tab still holds a valid session cookie, and a live session without keys cannot read anything.
+- **The limit is advisory against a modified client.** The organization cap is enforced by the official web app; someone running a patched client can ignore it for their own keys. The server-side idle timeout cannot be skipped.
+- **Session list.** It shows the user-agent and IP recorded at sign-in, which are self-reported by the browser; they help a person recognise a session and are not an identity check.
+
+## Several vaults
+
+- **Each vault has its own random key**, so compromising or sharing one reveals nothing about another. Removing someone from one vault rotates only that vault's key.
+- **Deleting a vault is permanent and immediate.** There is no recycle bin for vaults themselves (items inside have one, but it goes with the vault). The server requires the owner and a password confirmation within the last five minutes; the web app also asks for the vault name. Back up with an encrypted export first. Backups of the database (see BACKUP-RECOVERY.md) are the only way back.
+- **Names are encrypted.** The server sees how many vaults exist, who can open each and when they change, never their names.
+
+## Roles
+
+- **An administrator cannot read vault contents.** Roles cannot carry vault-content permissions and role assignment cannot create a key envelope, so even someone who can assign every role gains no access to a vault they were not shared.
+- **Privilege ladders are closed.** A role editor cannot give what they lack, cannot give themselves roles, and cannot change built-in roles; every change needs a fresh password confirmation and is audited.
+- **A compromised administrator account can still do harm within its permissions**, for example give someone the Auditor role to read the audit log, or remove people. Critical permissions (role changes, escrow, plaintext export, registration) stay with owners unless granted one by one, and the audit log records each change.
+- **The menu can be wrong for up to a minute** after a role changes (it is refreshed every minute and on focus). The server decides every request, so a stale menu never grants access; it only shows a button that then fails, or hides one that would work.

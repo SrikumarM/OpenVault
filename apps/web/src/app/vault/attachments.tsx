@@ -2,6 +2,7 @@
 
 import { decryptAttachmentContent, decryptAttachmentMeta, encryptAttachment, type AttachmentMeta, type OpenedVault } from "@pm/crypto";
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { Download, FileLock2, Paperclip, Trash2 } from "lucide-react";
 import { Button, Card, ErrorText } from "@/components/ui";
 import { api, apiBytes, ApiError } from "@/lib/api";
 
@@ -91,20 +92,20 @@ export function AttachmentsPanel({ vault, itemId }: { vault: OpenedVault; itemId
   }
 
   return (
-    <Card title="Attachments">
+    <Card title="Attachments" icon={Paperclip}>
       <ErrorText error={error} />
-      <ul className="space-y-1 text-sm">
+      <ul className="divide-y divide-line text-sm">
         {rows.length === 0 && <li className="text-muted">No files attached.</li>}
         {rows.map((r) => (
-          <li key={r.id} className="flex items-center justify-between gap-2">
-            <span className="min-w-0 truncate">
-              {r.meta?.name ?? "Unreadable file"} <span className="text-muted">{r.meta ? `${Math.ceil(r.meta.size / 1024)} KB` : ""}</span>
+          <li key={r.id} className="flex items-center justify-between gap-3 py-2">
+            <span className="flex min-w-0 items-center gap-2 truncate">
+              <FileLock2 className="h-4 w-4 shrink-0 text-brand" aria-hidden />{r.meta?.name ?? "Unreadable file"} <span className="text-muted">{r.meta ? `${Math.ceil(r.meta.size / 1024)} KB` : ""}</span>
             </span>
             <span className="flex shrink-0 gap-1">
-              <Button type="button" variant="ghost" disabled={!r.uploaded} onClick={() => download(r)}>
+              <Button type="button" variant="ghost" size="sm" icon={Download} disabled={!r.uploaded} onClick={() => download(r)}>
                 Download
               </Button>
-              <Button type="button" variant="danger" onClick={() => remove(r)}>
+              <Button type="button" variant="danger" size="sm" icon={Trash2} onClick={() => remove(r)}>
                 Delete
               </Button>
             </span>
@@ -113,7 +114,7 @@ export function AttachmentsPanel({ vault, itemId }: { vault: OpenedVault; itemId
       </ul>
       <label className="mt-3 block space-y-1 text-sm">
         <span className="font-medium">Attach a file (up to 5 MB, encrypted before upload)</span>
-        <input type="file" aria-label="Attach a file" disabled={busy} onChange={add} className="block w-full text-sm" />
+        <input type="file" aria-label="Attach a file" disabled={busy} onChange={add} className="block w-full cursor-pointer rounded-lg border border-dashed border-line bg-raised p-3 text-sm text-muted file:mr-3 file:cursor-pointer file:rounded-lg file:border-0 file:bg-brand-soft file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-brand hover:border-brand/50" />
       </label>
     </Card>
   );

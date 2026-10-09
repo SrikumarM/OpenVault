@@ -42,7 +42,7 @@ import { b64, unb64 } from "./mappers";
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
 
 /** Permissions that make sense on a vault grant. Organization-level permissions can never be shared this way. */
-const SHAREABLE_PREFIXES = ["vault.", "folder.", "item.", "custom_field.", "sharing."];
+const SHAREABLE_PREFIXES = ["vault.", "folder.", "item.", "template.", "custom_field.", "sharing."];
 
 async function lockVault(tx: Prisma.TransactionClient, vaultId: string): Promise<number> {
   const v = await tx.vault.update({ where: { id: vaultId }, data: { revision: { increment: 1 } }, select: { revision: true } });
@@ -295,7 +295,14 @@ export class SharingController {
         }
 
         const items = await tx.item.findMany({ where: { vaultId: id, deletedAt: null }, select: { id: true, revision: true } });
-        const folders = await tx.folder.findMany({ where: { vaultId: id, deletedAt: null }, select: { id: true, revision: true } });
+        // Folders in the recycle bin still hold an encrypted name under the old key, so they are re-wrapped too.
+        const folders = await tx.folder.findMany({ where: { vaultId: id, OR: [{ deletedAt: null }, { binned: true }] }, select: { id: true, revision: true } });
+        const templates = await tx.template.findMany({ where: { vaultId: id, deletedAt: null }, select: { id: true, revision: true } });
+        const versions = await tx.itemVersion.findMany({ where: { vaultId: id }, select: { id: true } });
+        const sentVersions = body.versions.map((v) => v.id);
+        if (new Set(sentVersions).size !== sentVersions.length || sentVersions.length !== versions.length || !versions.every((v) => sentVersions.includes(v.id))) {
+          throw new ConflictException({ code: "REVISION_CONFLICT", message: "Item history changed during rotation; retry" });
+        }
         const covers = (live: { id: string; revision: number }[], sent: { id: string; baseRevision: number }[]) => {
           if (live.length !== sent.length) return false;
           const rev = new Map(live.map((l) => [l.id, l.revision]));
@@ -306,7 +313,7 @@ export class SharingController {
         if (new Set(sentAtt).size !== sentAtt.length || sentAtt.length !== attachments.length || !attachments.every((a) => sentAtt.includes(a.id))) {
           throw new ConflictException({ code: "REVISION_CONFLICT", message: "Attachments changed during rotation; retry" });
         }
-        if (!covers(items, body.items) || !covers(folders, body.folders)) {
+        if (!covers(items, body.items) || !covers(folders, body.folders) || !covers(templates, body.templates)) {
           throw new ConflictException({ code: "REVISION_CONFLICT", message: "The vault changed during rotation; retry" });
         }
 
@@ -317,6 +324,13 @@ export class SharingController {
         for (const f of body.folders) {
           seq = await lockVault(tx, id);
           await tx.folder.update({ where: { id: f.id }, data: { nameCt: unb64(f.nameCt), seq } });
+        }
+        for (const t of body.templates) {
+          seq = await lockVault(tx, id);
+          await tx.template.update({ where: { id: t.id }, data: { definitionCt: unb64(t.definitionCt), seq } });
+        }
+        for (const v of body.versions) {
+          await tx.itemVersion.update({ where: { id: v.id }, data: { wrappedDek: unb64(v.wrappedDek), keyVersion: body.newKeyVersion } });
         }
         for (const a of body.attachments) {
           await tx.attachment.update({ where: { id: a.id }, data: { wrappedKey: unb64(a.wrappedKey), keyVersion: body.newKeyVersion } });

@@ -2,15 +2,17 @@
 
 import { deriveLoginAuthKey, rewrapForNewPassword, type LoginKeys } from "@pm/crypto";
 import { REGISTRATION_METHODS } from "@pm/validation";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { Button, Card, ErrorText, Field } from "@/components/ui";
+import { AppShell } from "@/components/app-shell";
+import { Button, Card, ErrorText, Field, Notice, PageHeader } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useSession } from "@/lib/session";
+import { AutoLockCard } from "./autolock";
 import { MfaCard } from "./mfa";
 import { EscrowCard } from "./escrow";
 import { PasskeysCard } from "./passkeys";
+import { SessionsCard } from "./sessions";
 
 const LABELS: Record<string, string> = {
   admin_created: "Admin-created accounts",
@@ -103,18 +105,11 @@ export default function Settings() {
   if (status !== "unlocked") return null;
 
   return (
-    <div className="mx-auto max-w-2xl space-y-4 p-4">
-      <header className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Settings</h1>
-        <Link href="/vault" className="text-sm underline">
-          Back to vault
-        </Link>
-      </header>
+    <AppShell>
+      <PageHeader title="Settings" subtitle="Your account, sign-in methods and organization policy." />
       <ErrorText error={error} />
       {notice && (
-        <p role="status" className="break-all rounded-md border border-line bg-panel p-3 text-sm">
-          {notice}
-        </p>
+        <Notice tone="ok">{notice}</Notice>
       )}
 
       {canAdmin && (
@@ -133,7 +128,7 @@ export default function Settings() {
           <Card title="Add a user">
             <form onSubmit={invite} className="space-y-3">
               <Field name="email" type="email" label="Email" required />
-              <select name="kind" className="rounded-md border border-line bg-panel px-3 py-2 text-sm">
+              <select name="kind" className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm shadow-sm transition hover:border-brand/40 focus:border-brand focus:outline-none focus:ring-4 focus:ring-brand/15">
                 <option value="invite">Invitation (they choose their password)</option>
                 <option value="user">Admin-created account</option>
               </select>
@@ -145,6 +140,8 @@ export default function Settings() {
         </>
       )}
 
+      <AutoLockCard canAdmin={canAdmin} />
+      <SessionsCard />
       <MfaCard />
       <PasskeysCard />
       <EscrowCard canAdmin={canAdmin} />
@@ -158,6 +155,6 @@ export default function Settings() {
           <p className="text-xs text-muted">All sessions are signed out. Your data stays readable because only the key wrapping changes.</p>
         </form>
       </Card>
-    </div>
+    </AppShell>
   );
 }

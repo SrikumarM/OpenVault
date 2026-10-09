@@ -127,8 +127,8 @@ describe("vaults, items, folders, sync", () => {
       expect((await as(alice).get(`/items/${created.id}`).expect(200)).body.revision).toBe(2);
 
       const deleted = (await as(alice).write("delete", `/items/${created.id}`).send({ baseRevision: 2 }).expect(200)).body;
-      expect(deleted).toMatchObject({ deleted: true, payloadCt: null, wrappedDek: null, revision: 3 });
-      await as(alice).write("put", `/items/${created.id}`).send(updateBody(3)).expect(404);
+      expect(deleted).toMatchObject({ deleted: true, payloadCt: null, wrappedDek: null, revision: 2 }); // unchanged: the stored ciphertext stays valid for restore
+      await as(alice).write("put", `/items/${created.id}`).send(updateBody(2)).expect(404);
     });
 
     it("rejects a stale write with 409 and returns the current version", async () => {

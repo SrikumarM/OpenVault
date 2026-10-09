@@ -1,0 +1,145 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "./api";
+
+/** What this device does when you stop using it. Stored on this device only. */
+export interface AutoLockPrefs {
+  /** Minutes of no activity before the vault locks. 0 = never (only if the organization allows it). */
+  minutes: number;
+  /** Also lock when the tab has been in the background for `hiddenMinutes`. */
+  lockWhenHidden: boolean;
+  hiddenMinutes: number;
+}
+
+export const DEFAULT_AUTOLOCK: AutoLockPrefs = { minutes: 5, lockWhenHidden: false, hiddenMinutes: 1 };
+export const AUTOLOCK_MINUTES = [1, 5, 15, 30, 60] as const;
+export const HIDDEN_MINUTES = [1, 5, 15] as const;
+/** How long before locking the warning appears. */
+export const WARN_SECONDS = 30;
+const KEY = "pm.autolock";
+
+export function loadAutoLock(): AutoLockPrefs {
+  try {
+    const raw = window.localStorage.getItem(KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<AutoLockPrefs>;
+      const minutes = typeof p.minutes === "number" && p.minutes >= 0 && p.minutes <= 1440 ? p.minutes : DEFAULT_AUTOLOCK.minutes;
+      const hiddenMinutes = typeof p.hiddenMinutes === "number" && p.hiddenMinutes > 0 && p.hiddenMinutes <= 1440 ? p.hiddenMinutes : DEFAULT_AUTOLOCK.hiddenMinutes;
+      return { minutes, lockWhenHidden: !!p.lockWhenHidden, hiddenMinutes };
+    }
+  } catch {
+    /* storage unavailable: the default is fine */
+  }
+  return DEFAULT_AUTOLOCK;
+}
+
+function saveAutoLock(p: AutoLockPrefs): void {
+  try {
+    window.localStorage.setItem(KEY, JSON.stringify(p));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Minutes the browser actually waits: your choice, but never more than the organization allows. 0 means never lock. */
+export function effectiveMinutes(p: AutoLockPrefs, orgMax: number | null): number {
+  const mine = p.minutes > 0 ? p.minutes : Infinity;
+  const m = Math.min(mine, orgMax ?? Infinity);
+  return Number.isFinite(m) ? m : 0;
+}
+
+export interface AutoLock {
+  prefs: AutoLockPrefs;
+  setPrefs(p: AutoLockPrefs): void;
+  /** The organization's upper limit in minutes, or null. */
+  policyMax: number | null;
+  reloadPolicy(): Promise<void>;
+  /** Seconds until the vault locks, once it is close; otherwise null. */
+  warning: number | null;
+  /** Counts as activity: resets the idle timer and dismisses the warning. */
+  stay(): void;
+}
+
+/** Idle and background locking. The keys live only in this tab's memory, so locking is a browser-side decision. */
+export function useAutoLock(unlocked: boolean, lock: () => void): AutoLock {
+  const [prefs, setPrefsState] = useState<AutoLockPrefs>(DEFAULT_AUTOLOCK);
+  const [policyMax, setPolicyMax] = useState<number | null>(null);
+  const [warning, setWarning] = useState<number | null>(null);
+  const prefsRef = useRef(prefs);
+  const policyRef = useRef(policyMax);
+  const last = useRef(Date.now());
+  const hiddenSince = useRef<number | null>(null);
+  prefsRef.current = prefs;
+  policyRef.current = policyMax;
+
+  useEffect(() => setPrefsState(loadAutoLock()), []);
+
+  const reloadPolicy = useCallback(async () => {
+    try {
+      setPolicyMax((await api<{ maxIdleLockMinutes: number | null }>("GET", "/policy")).maxIdleLockMinutes);
+    } catch {
+      /* keep what we had */
+    }
+  }, []);
+  useEffect(() => {
+    if (unlocked) void reloadPolicy();
+  }, [unlocked, reloadPolicy]);
+
+  const stay = useCallback(() => {
+    last.current = Date.now();
+    setWarning(null);
+  }, []);
+  const setPrefs = useCallback(
+    (p: AutoLockPrefs) => {
+      setPrefsState(p);
+      saveAutoLock(p);
+      stay();
+    },
+    [stay],
+  );
+
+  useEffect(() => {
+    if (!unlocked) {
+      setWarning(null);
+      return;
+    }
+    last.current = Date.now();
+    const bump = () => {
+      last.current = Date.now();
+      setWarning((w) => (w === null ? w : null));
+    };
+    const hiddenTooLong = (now: number) => {
+      const p = prefsRef.current;
+      return p.lockWhenHidden && hiddenSince.current !== null && now - hiddenSince.current >= p.hiddenMinutes * 60_000;
+    };
+    const onVisibility = () => {
+      if (document.hidden) hiddenSince.current = Date.now();
+      else {
+        const tooLong = hiddenTooLong(Date.now());
+        hiddenSince.current = null;
+        if (tooLong) lock();
+        else bump();
+      }
+    };
+    const tick = setInterval(() => {
+      const now = Date.now();
+      if (hiddenTooLong(now)) return lock();
+      const m = effectiveMinutes(prefsRef.current, policyRef.current);
+      if (m <= 0) return setWarning(null);
+      const left = m * 60_000 - (now - last.current);
+      if (left <= 0) return lock();
+      setWarning(left <= WARN_SECONDS * 1000 ? Math.ceil(left / 1000) : null);
+    }, 1000);
+    const events = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
+    events.forEach((e) => window.addEventListener(e, bump, { passive: true }));
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(tick);
+      events.forEach((e) => window.removeEventListener(e, bump));
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [unlocked, lock]);
+
+  return { prefs, setPrefs, policyMax, reloadPolicy, warning, stay };
+}

@@ -221,3 +221,103 @@ describe("passkey sign-in (PRF)", () => {
     await expect(unwrapAccountKeyFromPasskey(randomBytes(16), envelope, credentialId)).rejects.toThrow();
   });
 });
+
+describe("item history and recycle bin across rotation", () => {
+  it("re-wraps old revisions under the new key, each still bound to its own revision", async () => {
+    const { encryptItem, decryptItem } = await import("./index");
+    const vk = new Uint8Array(32).fill(5);
+    const id = uuid();
+    const old = await encryptItem(vk, 1, id, 3, { title: "before" });
+    const { vaultKey, request } = await rotateVaultKey({
+      vaultId: "v1",
+      meta: { name: "V" },
+      keys: new Map([[1, vk]]),
+      items: [],
+      folders: [],
+      versions: [{ id: "ver-1", itemId: id, revision: 3, keyVersion: 1, wrappedDek: old.wrappedDek }],
+      members: [],
+      newKeyVersion: 2,
+    });
+    const row = { id, revision: 3, keyVersion: 2, wrappedDek: request.versions[0]!.wrappedDek, payloadCt: old.payloadCt };
+    expect(await decryptItem(new Map([[2, vaultKey]]), row)).toEqual({ title: "before" });
+    // the old key no longer opens the re-wrapped row, and a row is not interchangeable with another revision
+    await expect(decryptItem(new Map([[1, vk]]), { ...row, keyVersion: 1 })).rejects.toThrow();
+    await expect(decryptItem(new Map([[2, vaultKey]]), { ...row, revision: 4 })).rejects.toThrow();
+  });
+});
+
+describe("passphrases and strength", () => {
+  it("draws words from the list with the chosen shape and reports honest entropy", async () => {
+    const { generatePassphrase, passphraseEntropyBits, estimateEntropyBits, strengthOf } = await import("./index");
+    const { EFF_SHORT_WORDLIST } = await import("./wordlist");
+    expect(EFF_SHORT_WORDLIST).toHaveLength(1296);
+    expect(new Set(EFF_SHORT_WORDLIST).size).toBe(1296);
+
+    const plain = generatePassphrase({ words: 6, separator: " " }).split(" ");
+    expect(plain).toHaveLength(6);
+    expect(plain.every((w) => EFF_SHORT_WORDLIST.includes(w))).toBe(true);
+
+    const fancy = generatePassphrase({ words: 4, separator: ".", capitalize: true, includeNumber: true }).split(".");
+    expect(fancy).toHaveLength(4);
+    expect(fancy.every((w) => /^[A-Z]/.test(w))).toBe(true);
+    expect(fancy.filter((w) => /[0-9]$/.test(w))).toHaveLength(1);
+
+    expect(passphraseEntropyBits({ words: 5 })).toBeCloseTo(51.7, 1);
+    expect(passphraseEntropyBits({ words: 5, includeNumber: true })).toBeGreaterThan(passphraseEntropyBits({ words: 5 }));
+    expect(() => generatePassphrase({ words: 2 })).toThrow();
+    expect(() => generatePassphrase({ words: 13 })).toThrow();
+    // no two calls agree in practice
+    expect(new Set(Array.from({ length: 20 }, () => generatePassphrase())).size).toBe(20);
+
+    expect(strengthOf(estimateEntropyBits("aaaaaaaaaaaa"))).toBe("very weak");
+    expect(strengthOf(estimateEntropyBits("password"))).toBe("weak");
+    expect(strengthOf(estimateEntropyBits("c0rrect-Horse-battery-Staple!"))).toBe("excellent");
+    expect(estimateEntropyBits("")).toBe(0);
+  });
+});
+
+describe("templates", () => {
+  it("round-trips encrypted, is bound to its id and revision, and hides its field names", async () => {
+    const { encryptTemplate, decryptTemplate, validateTemplate } = await import("./index");
+    const vk = new Uint8Array(32).fill(3);
+    const def = { name: "Server login", fields: [{ id: "f1", label: "Root password", kind: "password" as const, sensitive: true }] };
+    const ct = await encryptTemplate(vk, 1, "t-1", 1, def);
+    expect(ct).not.toContain("Server");
+    expect(await decryptTemplate(new Map([[1, vk]]), { id: "t-1", revision: 1 }, ct)).toEqual(def);
+    await expect(decryptTemplate(new Map([[1, vk]]), { id: "t-2", revision: 1 }, ct)).rejects.toThrow();
+    await expect(decryptTemplate(new Map([[1, vk]]), { id: "t-1", revision: 2 }, ct)).rejects.toThrow();
+    await expect(decryptTemplate(new Map([[2, vk]]), { id: "t-1", revision: 1 }, ct)).rejects.toThrow();
+    expect(validateTemplate(def)).toBeNull();
+  });
+
+  it("rejects definitions that would break the form", async () => {
+    const { validateTemplate, STARTER_TEMPLATES, newFieldId } = await import("./index");
+    const f = (o: object) => ({ id: "a1", label: "A", kind: "text" as const, ...o });
+    const ok = { name: "T", fields: [f({})] };
+    expect(validateTemplate({ ...ok, name: " " })).toMatch(/name/);
+    expect(validateTemplate({ name: "T", fields: [] })).toMatch(/at least one/);
+    expect(validateTemplate({ name: "T", fields: [f({}), f({ id: "a2" })] })).toMatch(/twice/); // same label
+    expect(validateTemplate({ name: "T", fields: [f({}), f({ label: "B" })] })).toMatch(/share a key/);
+    expect(validateTemplate({ name: "T", fields: [f({ id: "Bad Key" })] })).toMatch(/invalid key/);
+    expect(validateTemplate({ name: "T", fields: [f({ label: "title" })] })).toMatch(/Title/);
+    expect(validateTemplate({ name: "T", fields: [f({ kind: "select" })] })).toMatch(/choice/);
+    expect(validateTemplate({ name: "T", fields: [f({ kind: "select", options: ["x", "y"], default: "z" })] })).toMatch(/default/);
+    expect(validateTemplate({ name: "T", fields: [f({ kind: "select", options: ["x", "y"], default: "y" })] })).toBeNull();
+    // every starter is itself valid once its fields get keys
+    for (const s of STARTER_TEMPLATES) expect(validateTemplate({ name: s.name, fields: s.fields.map((x) => ({ ...x, id: newFieldId() })) })).toBeNull();
+  });
+});
+
+describe("renaming a vault", () => {
+  it("seals the new name under the current key version, bound to the vault", async () => {
+    const { encryptVaultMeta } = await import("./index");
+    const { unwrap } = await import("./aead");
+    const vk = new Uint8Array(32).fill(8);
+    const ct = await encryptVaultMeta(vk, 3, "vault-1", { name: "Team passwords" });
+    expect(ct).not.toContain("Team");
+    const meta = JSON.parse(new TextDecoder().decode(await unwrap(vk, ct, { resourceType: "vault-meta", resourceId: "vault-1", revision: 3 })));
+    expect(meta).toEqual({ name: "Team passwords" });
+    await expect(unwrap(vk, ct, { resourceType: "vault-meta", resourceId: "vault-2", revision: 3 })).rejects.toThrow();
+    await expect(unwrap(vk, ct, { resourceType: "vault-meta", resourceId: "vault-1", revision: 2 })).rejects.toThrow();
+  });
+});
