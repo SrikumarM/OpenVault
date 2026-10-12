@@ -163,7 +163,8 @@ export class SharingController {
           where: { kind: "SHARE", email: target.email, usedAt: null, payload: { path: ["vaultId"], equals: id } },
           data: { usedAt: new Date() },
         });
-        await notify(tx, target.id, "share.received", { vaultId: id });
+        // Getting the organization's template library is routine, not news.
+        if ((await tx.vault.findUniqueOrThrow({ where: { id }, select: { kind: true } })).kind === "STANDARD") await notify(tx, target.id, "share.received", { vaultId: id });
         await this.audit.append(
           { actorId: me, action: "sharing.create", resource: `vault:${id}`, outcome: "success", ip: req.ip, detail: { target: target.id, permissions, expiresAt: expiresAt?.toISOString() ?? null } },
           tx,

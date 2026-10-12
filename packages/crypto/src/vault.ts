@@ -10,8 +10,16 @@ const kid = (keyVersion: number) => `vk:${keyVersion}`;
 const json = (v: unknown) => utf8(JSON.stringify(v));
 const parse = <T>(b: Uint8Array): T => JSON.parse(fromUtf8(b)) as T;
 
+/** One of a few muted tints that tell vaults apart (never a status colour). */
+export const VAULT_COLORS = ["slate", "teal", "moss", "ochre", "plum", "rust"] as const;
+export type VaultColor = (typeof VAULT_COLORS)[number];
+
 export interface VaultMeta {
   name: string;
+  color?: VaultColor;
+  description?: string;
+  /** "lucide:<Name>" (built in) or "org:<id>" (the organization's library); encrypted like the rest. */
+  icon?: string;
 }
 
 export interface CreatedVault {
@@ -38,7 +46,11 @@ export const encryptVaultMeta = (vaultKey: Uint8Array, keyVersion: number, vault
 
 export interface ServerVault {
   id: string;
+  kind?: "STANDARD" | "LIBRARY";
   metaCt: string;
+  /** Live items in it. */
+  items?: number;
+  createdAt?: string;
   templateId?: string | null;
   /** Whether the caller created it, and how many people can open it. */
   owner?: boolean;
@@ -50,7 +62,10 @@ export interface ServerVault {
 
 export interface OpenedVault {
   id: string;
+  kind: "STANDARD" | "LIBRARY";
   meta: VaultMeta;
+  items?: number;
+  createdAt?: string;
   /** Template for items that are not in a folder with its own template. */
   templateId?: string | null;
   owner?: boolean;
@@ -68,7 +83,18 @@ export async function openVault(privateKey: Uint8Array, publicKey: Uint8Array, v
   const first = v.envelopes[0];
   if (!first) throw new Error("no key envelope for this vault");
   const meta = parse<VaultMeta>(await unwrap(keys.get(first.keyVersion)!, v.metaCt, { resourceType: "vault-meta", resourceId: v.id, revision: first.keyVersion }));
-  return { id: v.id, meta, keys, templateId: v.templateId ?? null, owner: v.owner ?? true, ownerEmail: v.ownerEmail ?? null, members: v.members ?? 1 };
+  return {
+    id: v.id,
+    kind: v.kind ?? "STANDARD",
+    meta,
+    keys,
+    templateId: v.templateId ?? null,
+    owner: v.owner ?? true,
+    ownerEmail: v.ownerEmail ?? null,
+    members: v.members ?? 1,
+    items: v.items,
+    createdAt: v.createdAt,
+  };
 }
 
 export interface ItemCrypto {

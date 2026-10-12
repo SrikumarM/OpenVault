@@ -180,12 +180,12 @@ describe("user lifecycle: registration methods, step-up, password change, recove
   describe("open registration", () => {
     it("is closed by default and works when enabled", async () => {
       const { session, km } = await setupOwner();
-      expect((await http().get("/api/v1/auth/registration")).body).toEqual({ open: false });
+      expect((await http().get("/api/v1/auth/registration")).body).toMatchObject({ open: false });
       expect((await register("walkin@example.com")).res.status).toBe(403);
 
       await stepUp(session, km.authKey).expect(204);
       await authed(session).send("put", "/settings/registration").send({ methods: ["open"] }).expect(200);
-      expect((await http().get("/api/v1/auth/registration")).body).toEqual({ open: true });
+      expect((await http().get("/api/v1/auth/registration")).body).toMatchObject({ open: true });
 
       const ok = await register("walkin@example.com");
       expect(ok.res.status).toBe(201);

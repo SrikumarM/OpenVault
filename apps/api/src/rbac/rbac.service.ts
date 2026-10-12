@@ -1,11 +1,19 @@
-import { Injectable, Logger, OnModuleInit } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit } from "@nestjs/common";
+import { PERMISSIONS } from "@pm/authorization";
 import type { Prisma, Resource } from "@prisma/client";
 import { AccessService } from "../access/access.service";
 import { PrismaService } from "../common/prisma.service";
 import { RESOURCE_TREE } from "./resource-tree";
-import { SYSTEM_ROLES } from "./system-roles";
+import { BASELINE_ROLE_KEY, editableIn, roleAssignable, SYSTEM_ROLES } from "./system-roles";
 
 type Db = Prisma.TransactionClient | PrismaService;
+
+/** A role about to be given to someone, with what it contains. */
+export interface GivenRole {
+  id: string;
+  name: string;
+  permissions: string[];
+}
 
 export interface ManifestNode {
   key: string;
@@ -70,7 +78,11 @@ export class RbacService implements OnModuleInit {
     await this.prisma.resource.updateMany({ where: { key: { notIn: [...ids.keys()] } }, data: { active: false } });
   }
 
-  /** Creates the system roles of an organization and makes their permissions match the code. */
+  /**
+   * Creates the system roles of an organization and makes their permissions match the code. The one exception is the
+   * part of a role the organization may change (the Member role's self-service permissions): a default is put in once,
+   * and after that the organization's choice stands, so taking one out is not undone at the next start.
+   */
   async ensureOrgRoles(orgId: string, db: Db = this.prisma): Promise<void> {
     for (const def of SYSTEM_ROLES) {
       const role = await db.role.upsert({
@@ -78,13 +90,64 @@ export class RbacService implements OnModuleInit {
         create: { orgId, key: def.key, name: def.name, description: def.description, system: true },
         update: { name: def.name, description: def.description, system: true },
       });
+      const editable = editableIn(def.key);
       const have = new Set((await db.rolePermission.findMany({ where: { roleId: role.id }, select: { permission: true } })).map((r) => r.permission));
-      const want = new Set(def.permissions);
+      const seeded = new Set(role.seededPermissions);
+      const want = new Set(def.permissions.filter((p) => !editable(p) || have.has(p) || !seeded.has(p)));
       const extra = [...have].filter((p) => !want.has(p));
       const missing = [...want].filter((p) => !have.has(p));
       if (extra.length) await db.rolePermission.deleteMany({ where: { roleId: role.id, permission: { in: extra } } });
       if (missing.length) await db.rolePermission.createMany({ data: missing.map((permission) => ({ roleId: role.id, permission })) });
+      const defaults = def.permissions.filter(editable);
+      if (defaults.some((p) => !seeded.has(p))) await db.role.update({ where: { id: role.id }, data: { seededPermissions: [...new Set([...seeded, ...defaults])] } });
     }
+    // Permissions the code no longer knows (renamed or retired) leave every role, custom ones included.
+    await db.rolePermission.deleteMany({ where: { role: { orgId }, permission: { notIn: [...PERMISSIONS.keys()] } } });
+  }
+
+  /** Rejects permissions that cannot be in a role, and ones the giver does not hold: nobody hands out more than they have. */
+  async checkGivable(userId: string, permissions: string[]): Promise<void> {
+    const bad = permissions.filter((p) => !roleAssignable(p));
+    if (bad.length) {
+      throw new BadRequestException({ code: "NOT_ASSIGNABLE", message: "Access to vault contents comes from sharing a vault, not from a role", details: { permissions: bad } });
+    }
+    const { permissions: held } = await this.access.orgPermissions(userId);
+    const over = permissions.filter((p) => !held.has(p));
+    if (over.length) {
+      throw new ForbiddenException({ code: "ESCALATION", message: "You can only give permissions you hold yourself", details: { permissions: over } });
+    }
+  }
+
+  /**
+   * The roles `me` may give someone they are adding, checked before anything is created: giving roles needs
+   * `role.assign` with a recently confirmed password, the roles must be this organization's (the Member role is already
+   * everyone's), and nothing in them may be more than the giver holds.
+   */
+  async rolesToGive(me: string, orgId: string, roleIds: string[] | undefined, stepUpAt: Date | null): Promise<GivenRole[]> {
+    const wanted = [...new Set(roleIds ?? [])];
+    if (!wanted.length) return [];
+    await this.access.requireOrg(me, "role.assign", stepUpAt);
+    const roles = await this.prisma.role.findMany({ where: { orgId, id: { in: wanted } }, include: { permissions: true } });
+    if (roles.length !== wanted.length) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
+    if (roles.some((r) => r.key === BASELINE_ROLE_KEY)) throw new BadRequestException({ code: "BASELINE_ROLE", message: "Everyone has the Member role already" });
+    const given = roles.map((r) => ({ id: r.id, name: r.name, permissions: r.permissions.map((p) => p.permission) }));
+    await this.checkGivable(me, [...new Set(given.flatMap((r) => r.permissions))]);
+    return given;
+  }
+
+  /**
+   * The roles an invitation still gives when it is accepted: those that still exist, and that whoever invited could still
+   * give now. Someone who lost the right to assign roles (or left) since inviting hands out none, quietly: the person
+   * joins with the Member role and an administrator can add roles later.
+   */
+  async rolesStillGivable(inviter: string, orgId: string, roleIds: string[], db: Db = this.prisma): Promise<GivenRole[]> {
+    if (!roleIds.length) return [];
+    const { orgId: inviterOrg, permissions: held } = await this.access.orgPermissions(inviter);
+    if (inviterOrg !== orgId || !held.has("role.assign")) return [];
+    const roles = await db.role.findMany({ where: { orgId, id: { in: roleIds }, NOT: { key: BASELINE_ROLE_KEY } }, include: { permissions: true } });
+    return roles
+      .map((r) => ({ id: r.id, name: r.name, permissions: r.permissions.map((p) => p.permission) }))
+      .filter((r) => r.permissions.every((p) => roleAssignable(p) && held.has(p)));
   }
 
   /** The menu this person may see. `vaultId` is the vault they are working in, which decides the vault-level nodes. */

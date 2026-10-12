@@ -1,62 +1,52 @@
 "use client";
 
+import { passwordProblem } from "@pm/validation";
 import { useState } from "react";
+import { PasswordChecklist } from "./password-rules";
 import { StrengthMeter } from "./strength-meter";
 import { Field } from "./ui";
 
 /**
- * The two secrets of an account, chosen together: the account password (signs in, confirms risky actions) and the
- * vault passphrase (unlocks the data, never leaves the browser). `newLabel` ("New ") is put in front of the labels.
+ * The account password, chosen with a confirmation. It signs you in (with two-step verification) and unlocks your data
+ * in this browser; only a key derived from it reaches the server. A separate vault passphrase can be added later in
+ * Your account. `newLabel` ("New ") is put in front of the labels. The rules use the email typed in the same form, or
+ * `email` when the form has none.
  */
-export function SecretFields({ newLabel = "" }: { newLabel?: string }) {
-  const name = (base: string) => (newLabel ? `${newLabel}${base.toLowerCase()}` : base);
+export function PasswordFields({ newLabel = "", email: given }: { newLabel?: string; email?: string }) {
   const [pw, setPw] = useState("");
-  const [pp, setPp] = useState("");
+  const [email, setEmail] = useState(given ?? "");
   return (
     <div className="space-y-3">
       <div>
         <Field
           name="password"
           type="password"
-          label={name("Account password")}
+          label={newLabel ? `${newLabel}account password` : "Account password"}
           required
           minLength={12}
           autoComplete="new-password"
           value={pw}
-          onChange={(e) => setPw(e.target.value)}
-          hint="Signs you in, together with 2-step verification. Only a key derived from it reaches the server."
+          aria-describedby="password-rules"
+          onChange={(e) => {
+            setPw(e.target.value);
+            const typed = (e.currentTarget.form?.elements.namedItem("email") as HTMLInputElement | null)?.value;
+            if (typed !== undefined) setEmail(typed);
+          }}
+          hint="It never leaves this browser; only a key derived from it reaches the server."
         />
         <StrengthMeter password={pw} />
+        <PasswordChecklist id="password-rules" password={pw} email={email} />
       </div>
       <Field name="confirm" type="password" label={`Confirm ${newLabel.toLowerCase()}account password`} required autoComplete="new-password" />
-      <div>
-        <Field
-          name="passphrase"
-          type="password"
-          label={name("Vault passphrase")}
-          required
-          minLength={12}
-          autoComplete="new-password"
-          value={pp}
-          onChange={(e) => setPp(e.target.value)}
-          hint="Unlocks your vault. It never leaves this browser, so nobody can reset it for you; keep your Recovery Key."
-        />
-        <StrengthMeter password={pp} />
-      </div>
-      <Field name="passphraseConfirm" type="password" label={`Confirm ${newLabel.toLowerCase()}vault passphrase`} required autoComplete="new-password" />
     </div>
   );
 }
 
-/** Checks the fields of `SecretFields`; returns an error message or the two secrets. */
-export function readSecrets(f: FormData): { error: string } | { password: string; passphrase: string } {
-  const get = (k: string) => String(f.get(k) ?? "");
-  const password = get("password");
-  const passphrase = get("passphrase");
-  if (password.length < 12) return { error: "Use at least 12 characters for the account password." };
-  if (password !== get("confirm")) return { error: "The account passwords do not match." };
-  if (passphrase.length < 12) return { error: "Use at least 12 characters for the vault passphrase." };
-  if (passphrase !== get("passphraseConfirm")) return { error: "The vault passphrases do not match." };
-  if (passphrase === password) return { error: "Choose a vault passphrase that is different from your account password." };
-  return { password, passphrase };
+/** Checks the fields of `PasswordFields` against the rules; returns an error message or the password. */
+export function readPassword(f: FormData, email?: string): { error: string } | { password: string } {
+  const password = String(f.get("password") ?? "");
+  const problem = passwordProblem(password, email ?? (f.get("email") ? String(f.get("email")) : undefined));
+  if (problem) return { error: problem };
+  if (password !== String(f.get("confirm") ?? "")) return { error: "The account passwords do not match." };
+  return { password };
 }

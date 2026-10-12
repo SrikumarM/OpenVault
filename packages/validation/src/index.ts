@@ -99,6 +99,8 @@ export const createVaultSchema = z
     metaCt: b64u(16, 8192),
     /** Vault key sealed to the creator's own public key. */
     envelope: b64u(80, 2048),
+    /** A template library instead of a vault for items: your personal one, or the organization's (administrators). */
+    library: z.enum(["personal", "organization"]).optional(),
   })
   .strict();
 export type CreateVaultRequest = z.infer<typeof createVaultSchema>;
@@ -112,7 +114,7 @@ export const createItemSchema = z
     id: idSchema,
     type: typeSchema,
     folderId: idSchema.nullable().default(null),
-    /** Must be the template that applies where the item is created (folder, else vault, else none). */
+    /** A live template of the same vault (a copy of a library template), or none for a plain login. */
     templateId: idSchema.nullable().default(null),
     wrappedDek: b64u(32, 2048),
     payloadCt: b64u(16, MAX_ITEM_BYTES),
@@ -139,9 +141,20 @@ export type DeleteRequest = z.infer<typeof deleteSchema>;
 export const deleteFolderSchema = z.object({ baseRevision: revisionSchema, withContents: z.boolean().default(false) }).strict();
 export type DeleteFolderRequest = z.infer<typeof deleteFolderSchema>;
 
-/** Restore an item from the recycle bin; `folderId` overrides where it goes (default: where it was, else the root). */
-export const restoreItemSchema = z.object({ folderId: idSchema.nullable().optional() }).strict();
+/**
+ * Restore an item from the recycle bin. `folderId` chooses where it goes (null: the top level of the vault); without it,
+ * it goes back where it was if that folder is live, else to the top level. `withFolders` restores the folders above it
+ * that are in the bin too, and puts it back in its own folder.
+ */
+export const restoreItemSchema = z
+  .object({ folderId: idSchema.nullable().optional(), withFolders: z.literal(true).optional() })
+  .strict()
+  .refine((b) => !(b.withFolders && b.folderId !== undefined), { message: "Choose a folder or restore its folders, not both" });
 export type RestoreItemRequest = z.infer<typeof restoreItemSchema>;
+
+/** Restore a folder; `withFolders` brings back the folders above it that are in the bin as well. */
+export const restoreFolderSchema = z.object({ withFolders: z.literal(true).optional() }).strict();
+export type RestoreFolderRequest = z.infer<typeof restoreFolderSchema>;
 
 export const createFolderSchema = z
   .object({ id: idSchema, parentId: idSchema.nullable().default(null), nameCt: b64u(16, 4096) })
@@ -188,10 +201,38 @@ export type RegistrationSettings = z.infer<typeof registrationSettingsSchema>;
 
 export const inviteTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
-export const createUserSchema = z.object({ email: emailSchema }).strict();
+/**
+ * A temporary password an administrator sets for a new account (the way cloud consoles create users). The browser turns
+ * it into a login key with its own salt; the server keeps a slow hash of that key and nothing else. The account gets
+ * its keys only when its owner signs in for the first time, in their own browser. `mustChange` makes them pick their
+ * own password then.
+ */
+export const temporaryPasswordSchema = z
+  .object({ kdfSalt: b64u(16, 64), kdfParams: kdfParamsSchema, authKey: authKeySchema, mustChange: z.boolean() })
+  .strict();
+export type TemporaryPasswordRequest = z.infer<typeof temporaryPasswordSchema>;
+
+/** Roles given when someone is added, on top of the Member role everyone has. Giving them needs `role.assign`. */
+const roleIdsSchema = z.array(idSchema).max(50);
+
+/** Without `temporaryPassword` the person gets an activation link and chooses their own password with it. */
+export const createUserSchema = z
+  .object({ email: emailSchema, temporaryPassword: temporaryPasswordSchema.optional(), roleIds: roleIdsSchema.optional() })
+  .strict();
 export type CreateUserRequest = z.infer<typeof createUserSchema>;
 
-export const createInvitationSchema = z.object({ email: emailSchema }).strict();
+/**
+ * First sign-in with a temporary password: the ticket from the password step and the key material the person's browser
+ * just made. `reuseCheck` is the new password's login key under the temporary password's salt, so the server can refuse
+ * a "new" password that is the temporary one again without ever seeing either.
+ */
+export const firstSignInSchema = keyMaterialSchema
+  .extend({ ticket: z.string().regex(/^[A-Za-z0-9_-]{40,64}$/), reuseCheck: authKeySchema.optional() })
+  .strict();
+export type FirstSignInRequest = z.infer<typeof firstSignInSchema>;
+
+/** `roleIds` are given when the invitation is accepted, if whoever invited can still give them then. */
+export const createInvitationSchema = z.object({ email: emailSchema, roleIds: roleIdsSchema.optional() }).strict();
 export type CreateInvitationRequest = z.infer<typeof createInvitationSchema>;
 
 export const registerRequestSchema = keyMaterialSchema
@@ -287,6 +328,25 @@ export const rotateVaultSchema = z
   .strict();
 export type RotateVaultRequest = z.infer<typeof rotateVaultSchema>;
 
+/**
+ * Moves an item to another vault. Payloads are not bound to a vault, so only the small keys travel: the item key, the
+ * keys of its earlier versions and of its files, each wrapped again under the destination's key.
+ */
+export const relocateItemSchema = z
+  .object({
+    baseRevision: revisionSchema,
+    vaultId: idSchema,
+    folderId: idSchema.nullable().default(null),
+    /** A live template of the destination vault, or none. */
+    templateId: idSchema.nullable().default(null),
+    keyVersion: keyVersionSchema,
+    wrappedDek: b64u(32, 2048),
+    versions: z.array(z.object({ id: idSchema, wrappedDek: b64u(32, 2048) }).strict()).max(10000),
+    attachments: z.array(z.object({ id: idSchema, wrappedKey: b64u(32, 2048) }).strict()).max(1000),
+  })
+  .strict();
+export type RelocateItemRequest = z.infer<typeof relocateItemSchema>;
+
 // ---- Folder and item sharing (scope keys) ----
 
 /** What a recipient may do: look, or look and change (never delete, purge or share on). */
@@ -364,17 +424,88 @@ export type ScopeTemplateRequest = z.infer<typeof scopeTemplateSchema>;
 export const mfaCodeSchema = z.object({ code: z.string().regex(/^[A-Za-z0-9-]{6,20}$/) }).strict();
 export type MfaCodeRequest = z.infer<typeof mfaCodeSchema>;
 
+/** Finishing two-step set-up at sign-in: the ticket from the password step, and the first code from the app. */
+export const mfaEnrollSchema = z.object({ ticket: z.string().regex(/^[A-Za-z0-9_-]{40,64}$/), code: z.string().regex(/^[0-9]{6}$/) }).strict();
+export type MfaEnrollRequest = z.infer<typeof mfaEnrollSchema>;
+
 // ---- Audit viewer ----
 
+const auditFilters = {
+  /** Older than this event (newest first), or newer than it (oldest first). */
+  before: z.string().regex(/^\d{1,18}$/).optional(),
+  after: z.string().regex(/^\d{1,18}$/).optional(),
+  order: z.enum(["desc", "asc"]).default("desc"),
+  /** Action prefixes, comma separated ("auth.,member."); an event matches any of them. */
+  action: z
+    .string()
+    .regex(/^[a-z_.]{1,64}(,[a-z_.]{1,64}){0,9}$/)
+    .optional(),
+  outcome: z.enum(["success", "failure", "denied"]).optional(),
+  /** Who did it: an email, or "system" for events without a person. */
+  actor: z.union([z.literal("system"), emailSchema]).optional(),
+  /** What it was about, as stored: "user:<id>", "vault:<id>"… */
+  resource: z
+    .string()
+    .regex(/^[a-z_]{1,20}:[0-9a-f-]{36}$/)
+    .optional(),
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+};
+const auditRefine = <T extends { before?: string; after?: string; order: "desc" | "asc"; from?: string; to?: string }>(q: T) =>
+  !(q.order === "desc" && q.after) && !(q.order === "asc" && q.before) && !(q.from && q.to && q.from > q.to);
+const auditRefineMessage = { message: "Use before with newest first, after with oldest first, and a start before the end" };
+
 export const auditQuerySchema = z
+  .object({ ...auditFilters, limit: z.coerce.number().int().min(1).max(500).default(50) })
+  .strict()
+  .refine(auditRefine, auditRefineMessage);
+export type AuditQuery = z.infer<typeof auditQuerySchema>;
+
+/** The same filters for the CSV download, which may hold more events. */
+export const auditExportSchema = z
+  .object({ ...auditFilters, limit: z.coerce.number().int().min(1).max(5000).default(5000) })
+  .strict()
+  .refine(auditRefine, auditRefineMessage);
+export type AuditExportQuery = z.infer<typeof auditExportSchema>;
+
+// ---- Organization icons (not secret: small pictures anyone in the organization may pick for a vault or an item) ----
+
+export const ICON_MAX_BYTES = 32 * 1024;
+export const ICON_MAX_SIDE = 128;
+const iconNameSchema = z.string().trim().min(1).max(40);
+/** `data` is a PNG, made in the browser by drawing the upload onto a small canvas (which also drops any script). */
+export const iconCreateSchema = z.object({ name: iconNameSchema, data: b64u(8, ICON_MAX_BYTES) }).strict();
+export type IconCreateRequest = z.infer<typeof iconCreateSchema>;
+export const iconRenameSchema = z.object({ name: iconNameSchema }).strict();
+export type IconRenameRequest = z.infer<typeof iconRenameSchema>;
+
+// ---- Sharing by rules: what matches is decided in the browser (the server cannot read items) ----
+
+export const shareRuleRecipientSchema = z.object({ userId: idSchema, level: shareLevelSchema, expiresAt: z.string().datetime().nullable().optional() }).strict();
+export const shareRuleCreateSchema = z
   .object({
-    before: z.string().regex(/^\d{1,18}$/).optional(),
-    action: z.string().regex(/^[a-z_.]{1,64}$/).optional(),
-    outcome: z.enum(["success", "failure"]).optional(),
-    limit: z.coerce.number().int().min(1).max(500).default(50),
+    id: idSchema,
+    vaultId: idSchema,
+    /** The rule (name, where, conditions, recipients with pinned key fingerprints), encrypted with the creator's own key. */
+    ruleCt: b64u(16, 16384),
+    recipients: z.array(shareRuleRecipientSchema).min(1).max(20),
   })
   .strict();
-export type AuditQuery = z.infer<typeof auditQuerySchema>;
+export type ShareRuleCreateRequest = z.infer<typeof shareRuleCreateSchema>;
+export const shareRuleUpdateSchema = z
+  .object({ baseRevision: z.number().int().min(1), ruleCt: b64u(16, 16384), recipients: z.array(shareRuleRecipientSchema).min(1).max(20) })
+  .strict();
+export type ShareRuleUpdateRequest = z.infer<typeof shareRuleUpdateSchema>;
+/** After a sync: the items it shared, and those it stopped sharing. */
+export const shareRuleSyncSchema = z.object({ added: z.array(idSchema).max(500), removed: z.array(idSchema).max(500) }).strict();
+export type ShareRuleSyncRequest = z.infer<typeof shareRuleSyncSchema>;
+
+// ---- Template files (export/import): the browser reads and writes them; the server only allows and records it ----
+
+export const templateTransferSchema = z
+  .object({ kind: z.enum(["export", "import"]), library: z.enum(["personal", "organization"]), count: z.number().int().min(0).max(200) })
+  .strict();
+export type TemplateTransferRequest = z.infer<typeof templateTransferSchema>;
 
 // ---- Import/export reporting (the data itself never touches the server) ----
 
@@ -487,3 +618,51 @@ export type PasskeyVerifyRequest = z.infer<typeof passkeyVerifySchema>;
 
 export const passkeyOptionsSchema = z.object({ email: emailSchema, authKey: authKeySchema }).strict();
 export type PasskeyOptionsRequest = z.infer<typeof passkeyOptionsSchema>;
+
+// ---- Password rules (checked in the browser: the server never sees a password) ----
+
+export const PASSWORD_MIN_LENGTH = 12;
+/** A long passphrase needs no mix of character kinds. */
+export const PASSPHRASE_LENGTH = 20;
+
+export interface PasswordRule {
+  key: "length" | "mix" | "email" | "edges";
+  label: string;
+  ok: boolean;
+}
+
+/** How many kinds of characters a password uses: lowercase, uppercase, digits, anything else (symbols, spaces). */
+export function characterKinds(password: string): number {
+  return [/[a-z]/, /[A-Z]/, /[0-9]/, /[^a-zA-Z0-9]/].filter((r) => r.test(password)).length;
+}
+
+/**
+ * The rules every new password and passphrase follows, with plain labels the forms show as a checklist. They count
+ * characters as people see them (so an emoji is one).
+ */
+export function passwordRules(password: string, email?: string): PasswordRule[] {
+  const length = [...password].length;
+  const name = (email ?? "").split("@")[0]!.toLowerCase();
+  return [
+    { key: "length", label: `At least ${PASSWORD_MIN_LENGTH} characters`, ok: length >= PASSWORD_MIN_LENGTH },
+    {
+      key: "mix",
+      label: `Three of: lowercase, uppercase, numbers, symbols (or ${PASSPHRASE_LENGTH}+ characters)`,
+      ok: characterKinds(password) >= 3 || length >= PASSPHRASE_LENGTH,
+    },
+    { key: "email", label: "Not your email address or the name before @", ok: ![email?.toLowerCase(), name].includes(password.trim().toLowerCase()) },
+    { key: "edges", label: "No space at the start or end", ok: password === password.trim() },
+  ];
+}
+
+/** The first rule a password breaks, as a sentence, or null when it follows them all. */
+export function passwordProblem(password: string, email?: string): string | null {
+  const broken = passwordRules(password, email).find((r) => !r.ok);
+  if (!broken) return null;
+  return {
+    length: `Use at least ${PASSWORD_MIN_LENGTH} characters.`,
+    mix: `Mix three kinds of characters (lowercase, uppercase, numbers, symbols), or use ${PASSPHRASE_LENGTH} or more characters.`,
+    email: "Do not use your email address, or the name before @, as the password.",
+    edges: "Remove the space at the start or end.",
+  }[broken.key];
+}

@@ -3,14 +3,20 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { Button, Card, Centered, ErrorText, Field } from "@/components/ui";
+import { FirstSignIn, type FirstSignInDetails } from "@/components/first-sign-in";
+import { MfaEnroll, type EnrollDetails } from "@/components/mfa-enroll";
+import { Button, Card, Centered, ErrorText, Field, Notice } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import { passkeySignInSupported } from "@/lib/webauthn-prf";
-import { useSession } from "@/lib/session";
+import { endedMessage, useSession } from "@/lib/session";
 
 export default function Login() {
   const router = useRouter();
-  const { status, email, login, loginWithPasskey, signInWithPasskey, unlock, logout, separatePassphrase } = useSession();
+  const { status, email, login, completeEnrollment, loginWithPasskey, signInWithPasskey, unlock, logout, separatePassphrase, ended, locked: lockedBy } = useSession();
+  // Right password, no second factor yet: set one up here before the session starts (and stay for the backup codes).
+  const [enroll, setEnroll] = useState<{ email: string; password: string; details: EnrollDetails } | null>(null);
+  // Right temporary password from an administrator: the account is set up here first (and stays for the Recovery Key).
+  const [first, setFirst] = useState<{ email: string; password: string; details: FirstSignInDetails } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [needCode, setNeedCode] = useState(false);
@@ -21,8 +27,8 @@ export default function Login() {
   useEffect(() => setCanPasskey(passkeySignInSupported()), []);
 
   useEffect(() => {
-    if (status === "unlocked") router.replace("/vault");
-  }, [status, router]);
+    if (status === "unlocked" && !enroll && !first) router.replace("/vault");
+  }, [status, router, enroll, first]);
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -33,12 +39,21 @@ export default function Login() {
       if (status === "locked") await unlock(String(f.get("password")));
       else await login(String(f.get("email")), String(f.get("password")), String(f.get("totp") ?? "") || undefined);
     } catch (err) {
+      if (err instanceof ApiError && err.code === "PASSWORD_SETUP_REQUIRED") {
+        setFirst({ email: String(f.get("email")).trim().toLowerCase(), password: String(f.get("password")), details: err.details as FirstSignInDetails });
+        return;
+      }
+      if (err instanceof ApiError && err.code === "MFA_ENROLLMENT_REQUIRED") {
+        setEnroll({ email: String(f.get("email")), password: String(f.get("password")), details: err.details as EnrollDetails });
+        return;
+      }
       if (err instanceof ApiError && err.code === "MFA_REQUIRED") {
         setMethods((err.details as { methods?: string[] } | undefined)?.methods ?? ["totp"]);
         setNeedCode(true);
         return;
       }
       if (err instanceof ApiError && err.code === "INVALID_CODE") return setError("Invalid verification code");
+      if (err instanceof ApiError && err.code === "ACCOUNT_SUSPENDED") return setError(err.message);
       if (status === "locked") return setError(separatePassphrase ? "Wrong vault passphrase" : "Wrong account password");
       // One message for every failure, so the form never reveals which part was wrong.
       setError("Invalid email or account password");
@@ -77,9 +92,49 @@ export default function Login() {
   }
 
   const locked = status === "locked";
+  // Why you are here, when it was not your own doing: told plainly instead of a bare sign-in form.
+  const why = locked
+    ? lockedBy?.why === "idle"
+      ? `Locked after ${lockedBy.minutes} ${lockedBy.minutes === 1 ? "minute" : "minutes"} without activity. You're still signed in.`
+      : lockedBy?.why === "hidden"
+        ? "Locked while this window was in the background. You're still signed in."
+        : null
+    : status === "anonymous"
+      ? endedMessage(ended)
+      : null;
+  if (first) {
+    return (
+      <Centered>
+        <FirstSignIn email={first.email} temporary={first.password} details={first.details} onRestart={() => setFirst(null)} />
+      </Centered>
+    );
+  }
+  if (enroll) {
+    return (
+      <Centered>
+        <div className="surface p-6 sm:p-7">
+          <MfaEnroll
+            email={enroll.email}
+            details={enroll.details}
+            onVerify={(code) => completeEnrollment(enroll.details.ticket, code, enroll.password)}
+            onDone={() => {
+              setEnroll(null);
+              router.replace("/vault");
+            }}
+            restart={() => setEnroll(null)}
+          />
+        </div>
+      </Centered>
+    );
+  }
   return (
     <Centered>
       <Card title={locked ? "Vault locked" : "Sign in"}>
+        {why && (
+          <Notice tone={locked ? "info" : "warn"} className="-mt-1 mb-4">
+            {why}
+          </Notice>
+        )}
         {locked && separatePassphrase && <p className="-mt-2 mb-3 text-sm text-muted">You are signed in. Enter your vault passphrase to open your data.</p>}
         <form onSubmit={submit} className="space-y-3">
           {locked ? (

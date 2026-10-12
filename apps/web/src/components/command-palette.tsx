@@ -1,7 +1,7 @@
 "use client";
 
 import { clsx } from "clsx";
-import { CornerDownLeft, Dices, FileKey2, Lock, LogOut, Plus, Search, type LucideIcon } from "lucide-react";
+import { CornerDownLeft, Dices, FileKey2, Fingerprint, LayoutTemplate, Lock, LogOut, Plus, Search, Vault as VaultIcon, type LucideIcon } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadVaultData, subtitleOf, type VaultData } from "@/lib/items";
@@ -10,7 +10,7 @@ import { useSession } from "@/lib/session";
 
 interface Entry {
   id: string;
-  group: "Items" | "Go to" | "Do";
+  group: "Items" | "Vaults" | "Go to" | "Do";
   label: string;
   hint?: string;
   icon: LucideIcon;
@@ -31,7 +31,7 @@ const pagesOf = (nodes: ManifestNode[]): { label: string; route: string }[] =>
 export function CommandPalette() {
   const router = useRouter();
   const path = usePathname();
-  const { activeVault, lock, logout } = useSession();
+  const { activeVault, vaults, setActiveVault, lock, logout } = useSession();
   const { nodes, can } = useManifest();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -81,18 +81,35 @@ export function CommandPalette() {
           .slice(0, 8)
           .map((r) => ({ id: `i:${r.id}`, group: "Items", label: r.data.title, hint: subtitleOf(r, r.templateId ? (data?.templates.get(r.templateId)?.def ?? null) : null), icon: FileKey2, run: () => go("/vault", () => findInVault(r.data.title)) }))
       : [];
+    const switchTo: Entry[] = vaults
+      .filter((v) => v.id !== activeVault?.id && match(`${v.meta.name} vault`))
+      .slice(0, 6)
+      .map((v) => ({
+        id: `v:${v.id}`,
+        group: "Vaults",
+        label: `Switch to ${v.meta.name}`,
+        hint: v.owner === false ? (v.ownerEmail ?? "Shared with you") : undefined,
+        icon: VaultIcon,
+        run: () => {
+          setActiveVault(v.id);
+          go("/vault");
+        },
+      }));
     const pages: Entry[] = pagesOf(nodes)
       .filter((p) => match(p.label))
       .map((p) => ({ id: `p:${p.route}`, group: "Go to", label: p.label, hint: p.route, icon: CornerDownLeft, run: () => go(p.route) }));
     const actions: Entry[] = [
       ...(can("vault.items.action.create") ? [{ id: "a:new", group: "Do" as const, label: "New login", icon: Plus, run: () => go("/vault", newLoginInVault) }] : []),
+      { id: "a:vault", group: "Do", label: "New vault", icon: VaultIcon, run: () => (setOpen(false), window.dispatchEvent(new Event("pm:new-vault"))) },
+      { id: "a:tpl", group: "Do", label: "Manage templates", icon: LayoutTemplate, run: () => go("/templates") },
       { id: "a:gen", group: "Do", label: "Generate a password", icon: Dices, run: () => go("/generator") },
+      ...(can("account.action.passkeys") ? [{ id: "a:passkey", group: "Do" as const, label: "Register a passkey", icon: Fingerprint, run: () => go("/account") }] : []),
       { id: "a:lock", group: "Do", label: "Lock the vault now", icon: Lock, run: () => (setOpen(false), lock()) },
       { id: "a:out", group: "Do", label: "Sign out", icon: LogOut, run: () => (setOpen(false), void logout()) },
     ].filter((a) => match(a.label)) as Entry[];
-    return [...items, ...pages, ...actions];
+    return [...items, ...switchTo, ...pages, ...actions];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, data, nodes, can, path]);
+  }, [q, data, nodes, can, path, vaults, activeVault]);
 
   if (!open) return null;
   const pick = (e: Entry | undefined) => e?.run();
@@ -100,7 +117,7 @@ export function CommandPalette() {
   return (
     <div className="fixed inset-0 z-[55] flex items-start justify-center px-4 pt-[12vh]">
       <div className="absolute inset-0 bg-ink/30" onClick={() => setOpen(false)} aria-hidden />
-      <div role="dialog" aria-modal="true" aria-label="Find anything" className="relative w-full max-w-xl animate-pop-in overflow-hidden rounded-xl border border-line bg-panel shadow-lift">
+      <div role="dialog" aria-modal="true" aria-label="Find anything" className="relative w-full max-w-xl animate-pop-in overflow-hidden rounded-2xl bg-panel ring-1 ring-line/80 shadow-lift">
         <div className="flex items-center gap-3 border-b border-line px-4">
           <Search className="h-4 w-4 shrink-0 text-muted" aria-hidden />
           <input

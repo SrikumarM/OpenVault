@@ -9,6 +9,13 @@ import { AuthzController } from "./authz/authz.controller";
 import { AuditController } from "./audit/audit.controller";
 import { MfaController } from "./auth/mfa.controller";
 import { PasskeyService, PasskeysController } from "./auth/passkeys";
+import { FirstSignInService } from "./auth/first-sign-in";
+import { MfaEnrollmentService } from "./auth/mfa-enrollment";
+import { AccountController } from "./admin/account.controller";
+import { IconsController } from "./admin/icons.controller";
+import { OverviewController } from "./admin/overview.controller";
+import { ShareRulesController } from "./vault/share-rules.controller";
+import { UsersController } from "./admin/users.controller";
 import { OriginGuard, SessionGuard } from "./auth/guards";
 import { SessionService } from "./auth/session.service";
 import { SessionsController } from "./auth/sessions.controller";
@@ -36,7 +43,7 @@ import { RegistrationController } from "./registration/registration.controller";
 import { SetupController } from "./setup/setup.controller";
 
 @Module({
-  controllers: [HealthController, AuthzController, AuditController, SetupController, AuthController, MfaController, PasskeysController, EscrowController, SessionsController, RolesController, MeController, VaultsController, ItemsController, HistoryController, TemplatesController, AttachmentsController, NotificationsController, SharingController, ScopesController, TransferController, RegistrationController],
+  controllers: [UsersController, AccountController, OverviewController, IconsController, ShareRulesController, HealthController, AuthzController, AuditController, SetupController, AuthController, MfaController, PasskeysController, EscrowController, SessionsController, RolesController, MeController, VaultsController, ItemsController, HistoryController, TemplatesController, AttachmentsController, NotificationsController, SharingController, ScopesController, TransferController, RegistrationController],
   providers: [
     { provide: APP_CONFIG, useFactory: () => loadConfig() },
     { provide: APP_GUARD, useClass: OriginGuard },
@@ -50,6 +57,8 @@ import { SetupController } from "./setup/setup.controller";
     RbacService,
     ResourceGuard,
     PasskeyService,
+    MfaEnrollmentService,
+    FirstSignInService,
     AccessService,
     SessionService,
     SessionGuard,

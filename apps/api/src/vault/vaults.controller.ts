@@ -1,4 +1,4 @@
-import { Body, ConflictException, Controller, Get, HttpCode, Param, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, Inject, Param, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
 import {
   changesQuerySchema,
   createVaultSchema,
@@ -8,85 +8,147 @@ import {
   type CreateVaultRequest,
   type RenameVaultRequest,
 } from "@pm/validation";
-import { Prisma } from "@prisma/client";
-import { AccessService } from "../access/access.service";
+import { Prisma, type KeyEnvelope, type Vault } from "@prisma/client";
+import { AccessService, assertRecentStepUp } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
+import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
+import { notify } from "../notifications/notifications";
 import { b64, folderDto, itemDto, templateDto, unb64 } from "./mappers";
 
-@Controller("vaults")
+const envelopeDto = (e: KeyEnvelope) => ({ keyVersion: e.keyVersion, envelope: b64(e.envelope) });
+
+@Controller()
 @UseGuards(SessionGuard)
 export class VaultsController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   /**
-   * The personal vault. Everyone owns exactly one, created by their browser on first unlock; other people's vaults are
-   * reached only through sharing. The vault key arrives already sealed to the creator's public key.
+   * A new vault, or a template library. The vault key arrives already sealed to the creator's public key. Anyone may
+   * create their first vault; after that it takes `vault.create` (every member has it unless an administrator denies it).
    */
-  @Post()
+  @Post("vaults")
   async create(@Body(new ZodPipe(createVaultSchema)) body: CreateVaultRequest, @Req() req: AuthedRequest) {
     const userId = req.session.userId;
-    if (await this.prisma.vault.count({ where: { ownerId: userId } })) {
-      throw new ConflictException({ code: "VAULT_LIMIT", message: "You already have a vault" });
+    let data: Prisma.VaultUncheckedCreateInput;
+    if (body.library === "organization") {
+      const orgId = await this.access.requireOrg(userId, "org_template.manage");
+      if (await this.prisma.vault.count({ where: { kind: "LIBRARY", orgId, ownerId: null } })) throw new ConflictException({ code: "LIBRARY_EXISTS", message: "The organization already has a template library" });
+      data = { id: body.id, kind: "LIBRARY", orgId, ownerId: null, metaCt: unb64(body.metaCt) };
+    } else if (body.library === "personal") {
+      if (await this.prisma.vault.count({ where: { kind: "LIBRARY", ownerId: userId } })) throw new ConflictException({ code: "LIBRARY_EXISTS", message: "You already have a template library" });
+      data = { id: body.id, kind: "LIBRARY", ownerId: userId, metaCt: unb64(body.metaCt) };
+    } else {
+      const owned = await this.prisma.vault.count({ where: { kind: "STANDARD", ownerId: userId } });
+      if (owned > 0) await this.access.requireOrg(userId, "vault.create");
+      if (owned >= this.config.MAX_VAULTS_PER_USER) {
+        throw new ConflictException({ code: "VAULT_LIMIT", message: `You can own up to ${this.config.MAX_VAULTS_PER_USER} vaults` });
+      }
+      data = { id: body.id, ownerId: userId, metaCt: unb64(body.metaCt) };
     }
     try {
       await this.prisma.$transaction(async (tx) => {
-        await tx.vault.create({ data: { id: body.id, ownerId: userId, metaCt: unb64(body.metaCt) } });
-        await tx.keyEnvelope.create({
-          data: { vaultId: body.id, userId, keyVersion: 1, envelope: unb64(body.envelope) },
-        });
+        await tx.vault.create({ data });
+        await tx.keyEnvelope.create({ data: { vaultId: body.id, userId, keyVersion: 1, envelope: unb64(body.envelope) } });
         await this.audit.append(
-          { actorId: userId, action: "vault.create", resource: `vault:${body.id}`, outcome: "success", ip: req.ip },
+          { actorId: userId, action: body.library ? "library.create" : "vault.create", resource: `vault:${body.id}`, outcome: "success", ip: req.ip, ...(body.library ? { detail: { library: body.library } } : {}) },
           tx,
         );
       });
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
-        throw new ConflictException({ code: "ID_TAKEN", message: "Identifier already in use" });
+        // The id, or a second library raced past the check above (a partial unique index stops it).
+        throw new ConflictException({ code: body.library ? "LIBRARY_EXISTS" : "ID_TAKEN", message: body.library ? "That template library already exists" : "Identifier already in use" });
       }
       throw e;
     }
     return { id: body.id, revision: 0 };
   }
 
-  /** The caller's own vault first, then vaults shared with them, each with the key envelope(s) addressed to them. */
-  @Get()
+  /** Vaults for items: your own first (oldest first), then those shared with you, each with your key envelope(s). */
+  @Get("vaults")
   async list(@Req() req: AuthedRequest) {
     const userId = req.session.userId;
     const vaults = await this.prisma.vault.findMany({
-      where: { OR: [{ ownerId: userId }, { envelopes: { some: { userId } } }] },
+      where: { kind: "STANDARD", OR: [{ ownerId: userId }, { envelopes: { some: { userId } } }] },
       include: { envelopes: { where: { userId }, orderBy: { keyVersion: "asc" } } },
       orderBy: { createdAt: "asc" },
     });
-    // How many people can open each vault, so the app can tell a private vault from a shared one.
-    const people = await this.prisma.keyEnvelope.findMany({ where: { vaultId: { in: vaults.map((v) => v.id) } }, select: { vaultId: true, userId: true }, distinct: ["vaultId", "userId"] });
-    const owners = new Map(
-      (await this.prisma.user.findMany({ where: { id: { in: [...new Set(vaults.map((v) => v.ownerId).filter((x): x is string => !!x))] } }, select: { id: true, email: true } })).map((u) => [u.id, u.email] as const),
-    );
+    const ids = vaults.map((v) => v.id);
+    // How many people can open each vault, so the app can tell a private vault from a shared one, and how much is in it.
+    const [people, counts, owners] = await Promise.all([
+      this.prisma.keyEnvelope.findMany({ where: { vaultId: { in: ids } }, select: { vaultId: true, userId: true }, distinct: ["vaultId", "userId"] }),
+      this.prisma.item.groupBy({ by: ["vaultId"], where: { vaultId: { in: ids }, deletedAt: null }, _count: { _all: true } }),
+      this.prisma.user.findMany({ where: { id: { in: [...new Set(vaults.map((v) => v.ownerId).filter((x): x is string => !!x))] } }, select: { id: true, email: true } }),
+    ]);
     const members = new Map<string, number>();
     for (const p of people) members.set(p.vaultId, (members.get(p.vaultId) ?? 0) + 1);
+    const items = new Map(counts.map((c) => [c.vaultId, c._count._all] as const));
+    const emails = new Map(owners.map((u) => [u.id, u.email] as const));
+    const mine = vaults.filter((v) => v.ownerId === userId);
     return {
-      vaults: vaults.map((v) => ({
+      vaults: [...mine, ...vaults.filter((v) => v.ownerId !== userId)].map((v) => ({
         id: v.id,
+        kind: v.kind,
         metaCt: b64(v.metaCt),
         templateId: v.templateId,
         owner: v.ownerId === userId,
-        ownerEmail: v.ownerId ? (owners.get(v.ownerId) ?? null) : null,
+        ownerEmail: v.ownerId ? (emails.get(v.ownerId) ?? null) : null,
         members: members.get(v.id) ?? 1,
+        items: items.get(v.id) ?? 0,
+        createdAt: v.createdAt.toISOString(),
         revision: v.revision,
-        envelopes: v.envelopes.map((e) => ({ keyVersion: e.keyVersion, envelope: b64(e.envelope) })),
+        envelopes: v.envelopes.map(envelopeDto),
       })),
+      limit: this.config.MAX_VAULTS_PER_USER,
     };
   }
 
+  /**
+   * Your template libraries: your own, and the organization's. For the organization's, people who may manage it also
+   * get who still needs its key sealed to them (the server cannot do that) and who left and should lose it.
+   */
+  @Get("libraries")
+  async libraries(@Req() req: AuthedRequest) {
+    const userId = req.session.userId;
+    const membership = await this.prisma.membership.findFirst({ where: { userId, suspendedAt: null } });
+    const [personal, org] = await Promise.all([
+      this.prisma.vault.findFirst({ where: { kind: "LIBRARY", ownerId: userId }, include: { envelopes: { where: { userId }, orderBy: { keyVersion: "asc" } } } }),
+      membership ? this.prisma.vault.findFirst({ where: { kind: "LIBRARY", ownerId: null, orgId: membership.orgId }, include: { envelopes: { where: { userId }, orderBy: { keyVersion: "asc" } } } }) : null,
+    ]);
+    const canManage = membership ? await this.access.holdsOrg(userId, "org_template.manage") : false;
+    const dto = (v: Vault & { envelopes: KeyEnvelope[] }) => ({ id: v.id, kind: v.kind, metaCt: b64(v.metaCt), revision: v.revision, envelopes: v.envelopes.map(envelopeDto) });
+
+    let organization = null;
+    if (org) {
+      const base = { ...dto(org), canManage, pending: [] as unknown[], leavers: [] as unknown[], keyVersion: 0 };
+      if (canManage) {
+        const max = (await this.prisma.keyEnvelope.aggregate({ where: { vaultId: org.id }, _max: { keyVersion: true } }))._max.keyVersion ?? 0;
+        const holders = await this.prisma.keyEnvelope.findMany({ where: { vaultId: org.id, keyVersion: max }, select: { userId: true } });
+        const holding = new Set(holders.map((h) => h.userId));
+        const active = await this.prisma.membership.findMany({
+          where: { orgId: org.orgId!, suspendedAt: null, user: { status: "ACTIVE", publicKey: { not: null } } },
+          include: { user: { select: { id: true, email: true, publicKey: true, publicKeyFingerprint: true } } },
+        });
+        const activeIds = new Set(active.map((m) => m.userId));
+        base.keyVersion = max;
+        base.pending = active.filter((m) => !holding.has(m.userId)).map((m) => ({ userId: m.user.id, email: m.user.email, publicKey: b64(m.user.publicKey!), publicKeyFingerprint: m.user.publicKeyFingerprint }));
+        base.leavers = [...holding].filter((id) => !activeIds.has(id));
+      }
+      organization = base;
+    }
+    return { personal: personal ? dto(personal) : null, organization, canCreateOrganization: !!membership && !org && canManage };
+  }
+
   /** Renames a vault. The name is encrypted in the browser, so the client sends the new ciphertext. */
-  @Put(":id/meta")
+  @Put("vaults/:id/meta")
   @HttpCode(200)
   async rename(@Param("id", new ZodPipe(idSchema)) id: string, @Body(new ZodPipe(renameVaultSchema)) body: RenameVaultRequest, @Req() req: AuthedRequest) {
     const userId = req.session.userId;
@@ -102,15 +164,56 @@ export class VaultsController {
     return { id };
   }
 
-  /** Everything changed after `cursor`, oldest first, including tombstones. */
-  @Get(":id/changes")
+  /**
+   * Deletes a vault and everything in it, for everyone. Only its owner may, after confirming their password, and never
+   * their last vault (the app needs one to open). Template libraries are not deleted this way.
+   */
+  @Delete("vaults/:id")
+  @HttpCode(200)
+  async remove(@Param("id", new ZodPipe(idSchema)) id: string, @Req() req: AuthedRequest) {
+    const userId = req.session.userId;
+    await this.access.require(userId, id, "vault.delete");
+    const vault = await this.prisma.vault.findUniqueOrThrow({ where: { id }, select: { ownerId: true, kind: true } });
+    if (vault.ownerId !== userId) throw new ForbiddenException({ code: "PERMISSION_DENIED", message: "Only the owner can delete a vault" });
+    if (vault.kind !== "STANDARD") throw new BadRequestException({ code: "VAULT_KIND", message: "Template libraries cannot be deleted" });
+    assertRecentStepUp(req.session.stepUpAt);
+    if ((await this.prisma.vault.count({ where: { kind: "STANDARD", ownerId: userId } })) <= 1) {
+      throw new ConflictException({ code: "LAST_VAULT", message: "Keep at least one vault. Create another first." });
+    }
+    const removed = await this.prisma.$transaction(
+      async (tx) => {
+        const [items, folders, people, scopePeople] = await Promise.all([
+          tx.item.count({ where: { vaultId: id } }),
+          tx.folder.findMany({ where: { vaultId: id }, select: { id: true } }),
+          tx.keyEnvelope.findMany({ where: { vaultId: id, userId: { not: userId } }, select: { userId: true }, distinct: ["userId"] }),
+          tx.scopeEnvelope.findMany({ where: { scopeKey: { vaultId: id }, userId: { not: userId } }, select: { userId: true }, distinct: ["userId"] }),
+        ]);
+        const itemIds = (await tx.item.findMany({ where: { vaultId: id }, select: { id: true } })).map((i) => i.id);
+        await tx.grant.deleteMany({
+          where: { OR: [{ scopeType: "vault", scopeId: id }, { scopeType: "folder", scopeId: { in: folders.map((f) => f.id) } }, { scopeType: "item", scopeId: { in: itemIds } }] },
+        });
+        await tx.invitation.deleteMany({ where: { kind: "SHARE", usedAt: null, payload: { path: ["vaultId"], equals: id } } });
+        await tx.vault.delete({ where: { id } }); // folders, items, history, files, templates, keys and shares cascade
+        for (const u of new Set([...people, ...scopePeople].map((p) => p.userId))) await notify(tx, u, "share.removed", { vaultId: id });
+        await this.audit.append({ actorId: userId, action: "vault.delete", resource: `vault:${id}`, outcome: "success", ip: req.ip, detail: { items, folders: folders.length } }, tx);
+        return { items, folders: folders.length };
+      },
+      { maxWait: 10_000, timeout: 60_000 },
+    );
+    return { id, ...removed };
+  }
+
+  /** Everything changed after `cursor`, oldest first, including tombstones. A library holds only templates. */
+  @Get("vaults/:id/changes")
   async changes(
     @Param("id", new ZodPipe(idSchema)) id: string,
     @Query(new ZodPipe(changesQuerySchema)) q: ChangesQuery,
     @Req() req: AuthedRequest,
   ) {
-    await this.access.require(req.session.userId, id, "vault.read");
-    await this.access.require(req.session.userId, id, "item.read");
+    const me = req.session.userId;
+    await this.access.require(me, id, "vault.read");
+    const { kind } = await this.prisma.vault.findUniqueOrThrow({ where: { id }, select: { kind: true } });
+    await this.access.require(me, id, kind === "LIBRARY" ? "template.read" : "item.read");
 
     const where = { vaultId: id, seq: { gt: q.cursor } };
     const [items, folders, templates] = await Promise.all([

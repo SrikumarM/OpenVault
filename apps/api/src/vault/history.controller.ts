@@ -1,5 +1,5 @@
 import { Body, ConflictException, Controller, Delete, Get, HttpCode, Inject, NotFoundException, Param, Post, Req, UseGuards } from "@nestjs/common";
-import { idSchema, restoreItemSchema, type RestoreItemRequest } from "@pm/validation";
+import { idSchema, restoreFolderSchema, restoreItemSchema, type RestoreFolderRequest, type RestoreItemRequest } from "@pm/validation";
 import { Prisma, type ItemVersion } from "@prisma/client";
 import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
@@ -9,11 +9,11 @@ import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { nextSeq } from "./items.controller";
 import { b64, itemDto } from "./mappers";
-import { effectiveTemplate, templateMismatch } from "./template-rules";
 import { ScopeService, kidOf, scopeKid } from "./scopes.service";
 import { TrashService } from "./trash.service";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
+const sharedAbove = () => new ConflictException({ code: "SCOPE_MISMATCH", message: "Restore the shared folder it was in first" });
 
 const versionDto = (v: ItemVersion) => ({
   id: v.id,
@@ -141,12 +141,16 @@ export class HistoryController {
     if (!item || !item.binned) throw notFound();
     await this.access.require(userId, item.vaultId, "item.restore", { itemId: id });
     if (body.folderId) await this.access.require(userId, item.vaultId, "item.restore", { folderId: body.folderId });
+    // Bringing folders back is a vault-wide restore, like restoring a folder.
+    if (body.withFolders) await this.access.require(userId, item.vaultId, "item.restore");
 
+    let folders = 0;
     const restored = await this.prisma.$transaction(async (tx) => {
-      const seq = await nextSeq(tx, item.vaultId);
       const row = await tx.item.findFirst({ where: { id, binned: true } });
       const v = await tx.itemVersion.findFirst({ where: { itemId: id, reason: "DELETE" }, orderBy: { createdAt: "desc" } });
       if (!row || !v) throw notFound();
+      if (body.withFolders && v.folderId) folders = await this.restoreAncestors(tx, item.vaultId, v.folderId, userId, req.ip, "item");
+      const seq = await nextSeq(tx, item.vaultId);
       const folderLive = async (fid: string) => !!(await tx.folder.findFirst({ where: { id: fid, vaultId: item.vaultId, deletedAt: null }, select: { id: true } }));
       let dest: string | null;
       if (body.folderId !== undefined) {
@@ -155,34 +159,67 @@ export class HistoryController {
       } else {
         dest = v.folderId && (await folderLive(v.folderId)) ? v.folderId : null; // the folder may be gone or still in the bin
       }
-      if ((await effectiveTemplate(tx, item.vaultId, dest)) !== row.templateId) {
-        throw templateMismatch(
-          body.folderId !== undefined
-            ? "That folder uses a different template than the item"
-            : "The folder this item came from is gone and the vault root uses a different template. Pick a folder that uses the same template.",
-        );
-      }
       // The stored ciphertext keeps the key it was deleted under; it can only come back where that key still applies.
-      const want = (await this.scopes.load(item.vaultId, tx)).itemScope(dest, id);
+      const vs = await this.scopes.load(item.vaultId, tx);
+      const want = vs.itemScope(dest, id);
       const got = kidOf(v.wrappedDek);
-      if (want ? got !== scopeKid(want) : !!got?.startsWith("sk:")) {
-        throw new ConflictException({ code: "SCOPE_MISMATCH", message: "This item was shared differently where it came from; restore it into the same shared folder" });
-      }
+      const mismatch = () => new ConflictException({ code: "SCOPE_MISMATCH", message: "This item was shared differently where it came from; restore it into the same shared folder" });
+      if (want ? got !== scopeKid(want) : !!got?.startsWith("sk:")) throw mismatch();
+      // An item shared on its own keeps its key wrapped under the key of where it was: the destination must have that key.
+      const own = vs.byScopeId.get(id);
+      if (own && own.scopeType === "ITEM" && kidOf(own.parentWrap) !== vs.kidFor(vs.folderScope(dest))) throw mismatch();
       await tx.item.update({
         where: { id },
         data: { wrappedDek: v.wrappedDek, payloadCt: v.payloadCt, keyVersion: v.keyVersion, revision: v.revision, folderId: dest, deletedAt: null, binned: false, deleteBatchId: null, deletedBy: null, seq },
       });
       await tx.itemVersion.deleteMany({ where: { itemId: id, reason: "DELETE" } });
-      await this.audit.append({ actorId: userId, action: "item.restore", resource: `item:${id}`, outcome: "success", ip: req.ip }, tx);
+      await this.audit.append({ actorId: userId, action: "item.restore", resource: `item:${id}`, outcome: "success", ip: req.ip, ...(folders ? { detail: { folders } } : {}) }, tx);
       return tx.item.findUniqueOrThrow({ where: { id } });
     });
-    return itemDto(restored);
+    return { ...itemDto(restored), restoredFolders: folders };
+  }
+
+  /**
+   * Brings back the folders above (and including) `folderId` that are in the bin, top-most first, so something deleted
+   * from them can go back where it was. Only those folders: whatever else was deleted together with them stays in the
+   * bin (and goes back in place when restored later, its folder being live again). A folder whose parent was erased for
+   * good comes back at the top level, unless a shared folder above it is gone too (then its key no longer applies).
+   */
+  private async restoreAncestors(tx: Prisma.TransactionClient, vaultId: string, folderId: string, userId: string, ip: string | undefined, why: "item" | "folder"): Promise<number> {
+    const chain: { id: string; parentId: string | null }[] = [];
+    let erasedAbove = false;
+    for (let f: string | null = folderId, i = 0; f && i < 64; i++) {
+      const row: { id: string; parentId: string | null; binned: boolean; deletedAt: Date | null } | null = await tx.folder.findFirst({
+        where: { id: f, vaultId },
+        select: { id: true, parentId: true, binned: true, deletedAt: true },
+      });
+      if (!row || !row.deletedAt) break; // live (or unknown): the chain stops here
+      if (!row.binned) {
+        erasedAbove = true; // erased for good: what is below comes back at the top level
+        break;
+      }
+      chain.push({ id: row.id, parentId: row.parentId });
+      f = row.parentId;
+    }
+    if (!chain.length) return 0;
+    const top = chain[chain.length - 1]!;
+    if (erasedAbove && (await this.scopes.load(vaultId, tx)).folderScope(top.parentId)) throw sharedAbove();
+    for (const f of [...chain].reverse()) {
+      const seq = await nextSeq(tx, vaultId);
+      await tx.folder.update({
+        where: { id: f.id },
+        data: { deletedAt: null, binned: false, deleteBatchId: null, deletedBy: null, seq, ...(f === top && erasedAbove ? { parentId: null } : {}) },
+      });
+      await this.audit.append({ actorId: userId, action: "folder.restore", resource: `folder:${f.id}`, outcome: "success", ip, detail: { with: why, items: 0, folders: 0 } }, tx);
+    }
+    return chain.length;
   }
 
   /** Restores a folder with everything that was deleted together with it. */
   @Post("folders/:id/restore")
   @HttpCode(200)
-  async restoreFolder(@Param("id", new ZodPipe(idSchema)) id: string, @Req() req: AuthedRequest) {
+  async restoreFolder(@Param("id", new ZodPipe(idSchema)) id: string, @Body() raw: unknown, @Req() req: AuthedRequest) {
+    const body = new ZodPipe(restoreFolderSchema).transform(raw ?? {}) as RestoreFolderRequest;
     const userId = req.session.userId;
     const folder = await this.prisma.folder.findUnique({ where: { id } });
     if (!folder || !folder.binned) throw notFound();
@@ -190,17 +227,12 @@ export class HistoryController {
 
     return this.prisma.$transaction(
       async (tx) => {
+        // Its parents first, when asked: then it goes back where it was instead of to the top level.
+        const parents = body.withFolders && folder.parentId ? await this.restoreAncestors(tx, folder.vaultId, folder.parentId, userId, req.ip, "folder") : 0;
         let seq = await nextSeq(tx, folder.vaultId);
         const { folderIds, itemIds } = await this.batchOf(tx, folder.vaultId, id, folder.deleteBatchId);
         const parentLive = folder.parentId ? !!(await tx.folder.findFirst({ where: { id: folder.parentId, vaultId: folder.vaultId, deletedAt: null }, select: { id: true } })) : true;
-        if (!parentLive && !folder.templateId && itemIds.length > 0) {
-          // Putting it at the root must not change which template its items fall under.
-          const before = await effectiveTemplate(tx, folder.vaultId, folder.parentId);
-          if (before !== (await effectiveTemplate(tx, folder.vaultId, null))) throw templateMismatch("Restore the parent folder first: this folder takes its template from it");
-        }
-        if (!parentLive && (await this.scopes.load(folder.vaultId, tx)).folderScope(folder.parentId)) {
-          throw new ConflictException({ code: "SCOPE_MISMATCH", message: "Restore the shared folder it was in first" });
-        }
+        if (!parentLive && (await this.scopes.load(folder.vaultId, tx)).folderScope(folder.parentId)) throw sharedAbove();
         for (const fid of folderIds) {
           seq = await nextSeq(tx, folder.vaultId);
           await tx.folder.update({
@@ -222,7 +254,7 @@ export class HistoryController {
           { actorId: userId, action: "folder.restore", resource: `folder:${id}`, outcome: "success", ip: req.ip, detail: { items: itemIds.length, folders: folderIds.length - 1 } },
           tx,
         );
-        return { restoredItems: itemIds.length, restoredFolders: folderIds.length };
+        return { restoredItems: itemIds.length, restoredFolders: folderIds.length + parents };
       },
       { maxWait: 10_000, timeout: 60_000 },
     );

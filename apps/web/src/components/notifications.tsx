@@ -20,8 +20,10 @@ const TEXT: Record<string, string> = {
   "security.recovered": "Your account was recovered with the Recovery Key",
   "security.mfa_enabled": "Two-step verification was turned on",
   "security.mfa_disabled": "Two-step verification was turned off",
-  "security.passkey_added": "A passkey was added",
+  "security.passkey_added": "A passkey was registered",
   "security.passkey_removed": "A passkey was removed",
+  "security.mfa_reset_by_admin": "An administrator reset your two-step verification; set it up again at your next sign-in",
+  "security.passkeys_reset_by_admin": "An administrator removed your passkeys",
   "escrow.enabled": "Recovery escrow was turned on for your organization (you choose whether to join)",
   "escrow.disabled": "Recovery escrow was turned off and all copies deleted",
   "escrow.enrolled": "You joined recovery escrow",
@@ -83,7 +85,7 @@ export function NotificationBell() {
         )}
       </button>
       {open && (
-        <div role="dialog" aria-label="Notifications" className="absolute right-0 z-30 mt-2 w-80 max-w-[calc(100vw-2rem)] animate-pop-in rounded-xl border border-line bg-panel p-2 text-sm shadow-lift">
+        <div role="dialog" aria-label="Notifications" className="absolute right-0 z-30 mt-2 w-80 max-w-[calc(100vw-2rem)] animate-pop-in rounded-2xl bg-panel ring-1 ring-line/80 p-2 text-sm shadow-lift">
           <div className="max-h-80 space-y-1 overflow-auto">
             {notes.length === 0 && <p className="px-2 py-6 text-center text-muted">Nothing new.</p>}
             {notes.map((n) => (

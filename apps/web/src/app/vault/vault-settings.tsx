@@ -2,16 +2,17 @@
 
 import { encryptVaultMeta, type OpenedVault } from "@pm/crypto";
 import { Pencil } from "lucide-react";
-import { useState, type FormEvent } from "react";
-import { Badge, Button, Card, ErrorText, Field, Notice } from "@/components/ui";
+import { useId, useState, type FormEvent } from "react";
+import { Badge, Button, Card, ErrorText, FieldRow, Notice, hintId, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useSession } from "@/lib/session";
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "That did not work");
 
-/** The vault's name and who can open it. Everyone has exactly one vault, so it cannot be deleted on its own. */
+/** The vault's name and who can open it. Colour, description and deleting are in the menu next to the vault name. */
 export function VaultSettingsPanel({ vault, itemCount }: { vault: OpenedVault; itemCount: number }) {
   const { reloadVaults } = useSession();
+  const nameId = useId();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const owner = vault.owner !== false;
@@ -24,7 +25,7 @@ export function VaultSettingsPanel({ vault, itemCount }: { vault: OpenedVault; i
     setNotice(null);
     try {
       const keyVersion = Math.max(...vault.keys.keys());
-      await api("PUT", `/vaults/${vault.id}/meta`, { keyVersion, metaCt: await encryptVaultMeta(vault.keys.get(keyVersion)!, keyVersion, vault.id, { name }) });
+      await api("PUT", `/vaults/${vault.id}/meta`, { keyVersion, metaCt: await encryptVaultMeta(vault.keys.get(keyVersion)!, keyVersion, vault.id, { ...vault.meta, name }) });
       await reloadVaults();
       setNotice(`The vault is now called "${name}".`);
     } catch (err) {
@@ -44,13 +45,13 @@ export function VaultSettingsPanel({ vault, itemCount }: { vault: OpenedVault; i
             {vault.members ?? 1} {(vault.members ?? 1) === 1 ? "person can" : "people can"} open it, {itemCount} {itemCount === 1 ? "item" : "items"}
           </span>
         </p>
-        <form onSubmit={rename} className="flex flex-wrap items-end gap-3" key={vault.meta.name}>
-          <div className="min-w-56 flex-1">
-            <Field name="name" label="Vault name" required maxLength={60} defaultValue={vault.meta.name} autoComplete="off" hint="The name is encrypted too; the server never sees it." />
-          </div>
-          <Button type="submit" variant="soft">
-            Rename
-          </Button>
+        <form onSubmit={rename} key={vault.meta.name}>
+          <FieldRow id={nameId} label="Vault name" hint="The name is encrypted too; the server never sees it.">
+            <input id={nameId} name="name" required maxLength={60} defaultValue={vault.meta.name} autoComplete="off" aria-describedby={hintId(nameId)} className={inputClass + " min-w-0 flex-1"} />
+            <Button type="submit" variant="soft">
+              Rename
+            </Button>
+          </FieldRow>
         </form>
       </Card>
     </div>

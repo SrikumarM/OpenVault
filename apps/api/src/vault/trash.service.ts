@@ -38,6 +38,8 @@ export class TrashService implements OnModuleInit, OnModuleDestroy {
     await tx.itemVersion.deleteMany({ where: { itemId: { in: itemIds } } });
     await tx.attachment.deleteMany({ where: { itemId: { in: itemIds } } });
     await this.endShares(tx, "item", itemIds);
+    // A sharing rule no longer counts an erased item as shared.
+    await tx.shareRuleItem.deleteMany({ where: { itemId: { in: itemIds } } });
     const { count } = await tx.item.updateMany({ where: { id: { in: itemIds }, binned: true }, data: { binned: false, templateId: null } });
     return count;
   }

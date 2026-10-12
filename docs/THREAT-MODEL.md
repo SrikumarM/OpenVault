@@ -76,11 +76,18 @@ Re-review at each phase boundary and before release. Findings are tracked in `SE
 - **The limit is advisory against a modified client.** The organization cap is enforced by the official web app; someone running a patched client can ignore it for their own keys. The server-side idle timeout cannot be skipped.
 - **Session list.** It shows the user-agent and IP recorded at sign-in, which are self-reported by the browser; they help a person recognise a session and are not an identity check.
 
-## One vault per person
+## Several vaults per person
 
-- **Everyone owns exactly one vault, with its own random key.** Other people's data reaches you only through sharing (a whole vault, a folder or an item), each with its own key.
-- **A vault cannot be deleted on its own**; it goes with its account. Items and folders have a recycle bin.
-- **Names are encrypted.** The server sees how many items and folders exist, who can open which shared part and when they change, never their names.
+- **Each vault has its own random key**, sealed to each person who may open it. Sharing a vault, a folder or an item hands over only that key, so splitting data over vaults limits what any one share exposes.
+- **Visible to the server:** how many vaults each person owns, how many items each holds, who can open which, and when they change. **Not visible:** vault names, colours and descriptions, which are encrypted.
+- **Deleting a vault is final and for everyone.** Only its owner can, after confirming the account password, and never their last vault. Members are told; what they saw before stays seen.
+- **Moving an item to another vault** re-wraps only its keys; the payload is unchanged. Everyone who could open the old vault loses the item, those of the new one gain it. A removed member who kept the old vault key and a copy of the ciphertext can still read that version, as with any revocation. Shared items and shared destination folders are refused, so a move never silently hands an item to someone.
+
+## Template libraries
+
+- **Templates live in vaults of their own**: a personal library (only you) and the organization's (everyone in the organization). They hold field layouts, never values.
+- **The organization's key is sealed by an administrator's browser**, because the server cannot. It seals for newcomers using the fingerprint the server reports, without asking the administrator to compare it. A malicious server could therefore obtain that library's key, which reveals template names and field names only. Leaving the organization ends access at once; the key is replaced the next time an administrator signs in.
+- **A vault keeps its own copy of each template its items use.** Changing or deleting a library template never changes existing items, and people who can open the vault can read its items' fields without the library. A copy can be older than the library template; that is by design.
 
 ## Roles
 
@@ -89,13 +96,49 @@ Re-review at each phase boundary and before release. Findings are tracked in `SE
 - **A compromised administrator account can still do harm within its permissions**, for example give someone the Auditor role to read the audit log, or remove people. Critical permissions (role changes, escrow, plaintext export, registration) stay with owners unless granted one by one, and the audit log records each change.
 - **The menu can be wrong for up to a minute** after a role changes (it is refreshed every minute and on focus). The server decides every request, so a stale menu never grants access; it only shows a button that then fails, or hides one that would work.
 
-## Two secrets
+## One password, two-step verification required, optional vault passphrase
 
-- **A stolen account password alone does not open the vault.** It signs in (with 2-step) but cannot unwrap the Account Key; the passphrase never reaches the server. With a stolen database, offline guessing targets the passphrase, so its strength matters most.
-- **Step-up still uses the account password**, because only it can be checked by the server. Someone at an unlocked, signed-in browser who knows the account password could change the passphrase; they could already read everything there.
+- **Accounts start with one password.** It derives both the sign-in proof and, separately, the key that unwraps the Account Key; only the proof's slow hash reaches the server. With a stolen database, offline guessing targets this password, so its strength matters most.
+- **Two-step verification is required by default** (`MFA_REQUIRED`). A stolen password alone does not start a session. Someone without a second factor must add one right after the password; until a code from the new authenticator is accepted there is no session, only a 15-minute ticket that can do nothing else. An attacker who knows the password of an account that has not enrolled yet could enrol their own authenticator first; invite people promptly, and treat an unexpected "two-step verification turned on" notification as an incident.
+- **Lost phone:** the backup codes (shown once) sign in instead. There is no administrator reset of two-step verification yet.
+- **A separate vault passphrase is optional** (Your account). With one, a stolen account password still cannot decrypt anything. Step-up keeps using the account password, the only secret the server can check.
 
 ## Folder and item shares
 
 - **Recipients hold only the key of what was shared.** Nested shared parts are reachable through their parent; nothing else in the vault can be decrypted with what they have, whatever the server does.
 - **Revoking replaces the key** of the shared part. What the person already saw cannot be taken back.
 - **A malicious server could still withhold or roll back ciphertext**, as for vaults; it cannot read it or redirect a share, because envelopes are sealed after a fingerprint check in the browser.
+
+## Temporary passwords for new users
+
+Decision record: [ADR-008](adr/008-temporary-passwords.md).
+
+- **What the administrator knows.** The temporary password, until the person's first sign-in. The server never sees it: the administrator's browser sends a login key under a fresh salt, and the server keeps a slow hash of that key.
+- **What it protects.** Nothing encrypted. The account has no keys until its first sign-in, when the person's own browser creates them. Knowing the temporary password therefore never opened a vault.
+- **Must change at next sign-in (on by default).** The person chooses a password of their own before any keys exist. The server refuses the temporary one again without seeing either password: the browser sends the new password's login key under the temporary salt, which must not match.
+- **When the box is off.** Their keys are made from the password the administrator knows, so that administrator could later sign in as them and open their vault. The dialog says so. It is meant for shared or service accounts, and the choice is audited (`mustChange`).
+- **Limits.**
+  - It works for 7 days.
+  - It is replaced by a new one or by an activation link.
+  - It is gone after one use.
+  - The account cannot be stolen by the temporary password after first sign-in.
+  - Its login check shares the sign-in rate limits.
+  - The answer reveals the account only after the right password, like a suspended account.
+- **Showing it.** It is shown once, hidden until asked for. Copied sign-in instructions leave it out, so the two can travel by different channels. The `.csv` download contains it, as in cloud consoles; treat that file like the password.
+
+## Roles when adding people, and why a session ended
+
+Decision record: [ADR-009](adr/009-permissions-when-adding-people.md).
+
+- **No new way to escalate.** Roles chosen in Add user need the same as Change roles: `role.assign`, a password confirmed in the last five minutes, and nothing the giver does not hold. They are checked before the account exists, so a refused request leaves nothing behind.
+- **Stale invitations.** An invitation lives up to seven days. Its roles are given only as far as whoever chose them can still give them when it is accepted, so a demoted or departed administrator's invitation brings no roles.
+- **End reasons reveal little, to the right person.** Only a request carrying that session's own cookie learns why it ended (an administrator, suspension, idle, a password change). A guessed or unknown token gets the bare `UNAUTHENTICATED`. Someone who stole a cookie learns that it no longer works, which they learn anyway.
+
+## Password on demand, icons, sharing rules
+
+Decision record: [ADR-010](adr/010-everyday-administration.md).
+
+- **Password on demand.** The server still decides: a guarded action without a confirmation in the last five minutes is refused. The app only stops asking when the server would not; destructive actions always confirm. Step-up tries stay rate-limited.
+- **Icon uploads.** Pictures are redrawn in the uploader's browser (dropping any script in an SVG), checked on the server (PNG signature, size, dimensions), served as `image/png` with `nosniff` and `default-src 'none'`, and only shown in `<img>`. Which vault or item uses an icon is encrypted with it.
+- **Sharing rules.** The conditions are encrypted with a key only the creator has. The server sees who a rule is for and which items it shared (as it sees any share). The creator's browser pins each person's key fingerprint and refuses to share with a changed key until the creator checks it, so the server cannot slip in a key of its own. A rule shares nothing on its own: it acts only when its creator presses Sync.
+- **Organization figures.** Counts and online state for people who may already see the people list. Nothing from inside a vault.

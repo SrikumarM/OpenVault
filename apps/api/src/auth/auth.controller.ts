@@ -19,7 +19,9 @@ import {
   changeAccountPasswordSchema,
   changePassphraseSchema,
   changePasswordSchema,
+  firstSignInSchema,
   loginRequestSchema,
+  mfaEnrollSchema,
   passkeyOptionsSchema,
   passkeySignInOptionsSchema,
   passkeySignInSchema,
@@ -33,7 +35,9 @@ import {
   type ChangeAccountPasswordRequest,
   type ChangePassphraseRequest,
   type ChangePasswordRequest,
+  type FirstSignInRequest,
   type LoginRequest,
+  type MfaEnrollRequest,
   type PreloginRequest,
   type PreloginResponse,
   type RecoverCompleteRequest,
@@ -50,9 +54,11 @@ import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { RedisService } from "../common/redis.service";
 import { AuthedRequest, SessionGuard } from "./guards";
-import { STEP_UP_WINDOW_SECONDS } from "../access/access.service";
+import { AccessService, STEP_UP_WINDOW_SECONDS } from "../access/access.service";
 import { unb64, vaultKdfColumns } from "./key-material";
 import { checkSecondFactor } from "./mfa.controller";
+import { FirstSignInService, live } from "./first-sign-in";
+import { MfaEnrollmentService } from "./mfa-enrollment";
 import { PasskeyService } from "./passkeys";
 import { SESSION_COOKIE, SESSION_TTL_MS, SessionService } from "./session.service";
 
@@ -71,6 +77,9 @@ export class AuthController implements OnModuleInit {
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
     private readonly passkeys: PasskeyService,
+    private readonly enrollment: MfaEnrollmentService,
+    private readonly firstSignIn: FirstSignInService,
+    private readonly access: AccessService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -84,9 +93,13 @@ export class AuthController implements OnModuleInit {
   async prelogin(@Body(new ZodPipe(preloginRequestSchema)) body: PreloginRequest, @Req() req: Request): Promise<PreloginResponse> {
     if (!(await this.redis.allow(`prelogin:ip:${req.ip}`, 60, 60))) throw tooMany();
     const user = await this.prisma.user.findUnique({ where: { email: body.email } });
-    if (user?.kdfSalt && user.kdfParams && user.status === "ACTIVE") {
+    // Suspended accounts too, so that once the password is right they can be told why they cannot sign in.
+    if (user?.kdfSalt && user.kdfParams && (user.status === "ACTIVE" || user.status === "SUSPENDED")) {
       return { kdfSalt: b64(user.kdfSalt)!, kdfParams: user.kdfParams as PreloginResponse["kdfParams"] };
     }
+    // Not signed in yet, with a temporary password from an administrator: that password's salt.
+    const temp = user?.status === "PENDING_ACTIVATION" ? await this.prisma.temporaryPassword.findUnique({ where: { userId: user.id } }) : null;
+    if (live(temp)) return { kdfSalt: b64(temp.kdfSalt)!, kdfParams: temp.kdfParams as PreloginResponse["kdfParams"] };
     const fake = createHmac("sha256", this.config.AUDIT_HMAC_KEY).update(`prelogin:${body.email}`).digest().subarray(0, 16);
     return { kdfSalt: fake.toString("base64url"), kdfParams: { ...DEFAULT_KDF } };
   }
@@ -123,9 +136,27 @@ export class AuthController implements OnModuleInit {
     }
 
     const user = await this.prisma.user.findUnique({ where: { email: body.email } });
-    const candidate = user?.status === "ACTIVE" && user.authHash ? user.authHash : this.dummyHash;
+    const temp = user?.status === "PENDING_ACTIVATION" ? await this.prisma.temporaryPassword.findUnique({ where: { userId: user.id } }) : null;
+    // Suspended accounts are checked too, so they can be told why only once the password is right. An account that has
+    // not signed in yet is checked against its temporary password.
+    const candidate = live(temp) ? temp.authHash : (user?.status === "ACTIVE" || user?.status === "SUSPENDED") && user.authHash ? user.authHash : this.dummyHash;
     const ok = await verify(candidate, body.authKey);
 
+    if (user && ok && live(temp)) {
+      // Right temporary password: no session yet. The person's browser creates their keys first (POST /auth/first-sign-in).
+      await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "denied", ip: req.ip, detail: { reason: "first_sign_in" } });
+      throw new ForbiddenException({
+        code: "PASSWORD_SETUP_REQUIRED",
+        message: temp.mustChange ? "Choose a password of your own to finish signing in" : "Finish setting up your account",
+        details: { ticket: await this.firstSignIn.issue(user.id), mustChange: temp.mustChange, kdfSalt: b64(temp.kdfSalt), kdfParams: temp.kdfParams },
+      });
+    }
+
+    if (user && ok && user.status === "SUSPENDED") {
+      // Only after the right password, so this reveals nothing to someone guessing.
+      await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "denied", ip: req.ip, detail: { reason: "suspended" } });
+      throw new ForbiddenException({ code: "ACCOUNT_SUSPENDED", message: "Your account is suspended. Ask an administrator of your organization." });
+    }
     if (!user || !ok || user.status !== "ACTIVE") {
       await this.audit.append({ actorId: user?.id ?? null, action: "auth.login", outcome: "failure", ip: req.ip });
       throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid email or credentials" });
@@ -145,9 +176,37 @@ export class AuthController implements OnModuleInit {
         await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "failure", ip: req.ip, detail: { reason: "mfa" } });
         throw new UnauthorizedException({ code: "INVALID_CODE", message: "Invalid verification code" });
       }
+    } else if (this.config.MFA_REQUIRED) {
+      // Right password, but no second factor yet: set one up now. No session until a code from the app proves it works.
+      const enroll = await this.enrollment.issue(user);
+      throw new ForbiddenException({ code: "MFA_ENROLLMENT_REQUIRED", message: "Set up two-step verification to continue", details: enroll });
     }
 
     return this.startSession(user, req, res);
+  }
+
+  /**
+   * Second half of signing in for someone who had to set up two-step verification: the ticket from the password step
+   * and the first code from the authenticator app. Turns it on, starts the session and returns the backup codes once.
+   */
+  @Post("mfa/enroll")
+  @HttpCode(200)
+  async enrollAtSignIn(@Body(new ZodPipe(mfaEnrollSchema)) body: MfaEnrollRequest, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    if (!(await this.redis.allow(`login:ip:${req.ip}`, 30, 60))) throw tooMany();
+    const { user, backupCodes } = await this.enrollment.complete(body.ticket, body.code, req.ip);
+    return { ...(await this.startSession(user, req, res, { mfa: "enrolled" })), backupCodes };
+  }
+
+  /**
+   * First sign-in with a temporary password: the ticket from the password step, and the key material the person's own
+   * browser created (from a password of their own when the administrator required that). Activates the account; the
+   * browser then signs in normally with the password it just used.
+   */
+  @Post("first-sign-in")
+  @HttpCode(200)
+  async completeFirstSignIn(@Body(new ZodPipe(firstSignInSchema)) body: FirstSignInRequest, @Req() req: Request) {
+    if (!(await this.redis.allow(`login:ip:${req.ip}`, 30, 60))) throw tooMany();
+    return this.firstSignIn.complete(body, req.ip);
   }
 
   private async startSession(user: User, req: Request, res: Response, detail?: Record<string, string>) {
@@ -208,6 +267,18 @@ export class AuthController implements OnModuleInit {
     return { ...session, passkey: { credentialId: found.credential.credentialId, envelope: b64(found.credential.prfEnvelope) } };
   }
 
+  /**
+   * Until when the confirmed password still counts, so the app asks for it only when an action would need it (and asks
+   * "are you sure?" without a password while it still counts). Null when it does not.
+   */
+  @Get("step-up")
+  @UseGuards(SessionGuard)
+  stepUpStatus(@Req() req: AuthedRequest) {
+    const at = req.session.stepUpAt;
+    const until = at ? at.getTime() + STEP_UP_WINDOW_SECONDS * 1000 : 0;
+    return { validUntil: until > Date.now() ? new Date(until).toISOString() : null };
+  }
+
   /** Re-enter the password to unlock high-risk actions for a short window (docs/AUTHORIZATION.md section 6). */
   @Post("step-up")
   @HttpCode(204)
@@ -233,6 +304,7 @@ export class AuthController implements OnModuleInit {
     @Res({ passthrough: true }) res: Response,
   ): Promise<void> {
     const userId = req.session.userId;
+    await this.access.requireSelf(userId, "account.password.change");
     if (!(await this.redis.allow(`pwchange:${userId}`, 5, 300))) throw tooMany();
     const ok = req.session.user.authHash ? await verify(req.session.user.authHash, body.currentAuthKey) : false;
     if (!ok) {
@@ -245,7 +317,7 @@ export class AuthController implements OnModuleInit {
         where: { id: userId },
         data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, ...vaultKdfColumns(body), authHash, wrappedAccountKey: unb64(body.wrappedAccountKey) },
       });
-      await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date(), endReason: "password_changed" } });
       await notify(tx, userId, "security.password_changed");
       await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "success", ip: req.ip }, tx);
     });
@@ -266,6 +338,7 @@ export class AuthController implements OnModuleInit {
     @Res({ passthrough: true }) res: Response,
   ): Promise<void> {
     const userId = req.session.userId;
+    await this.access.requireSelf(userId, "account.password.change");
     if (!(await this.redis.allow(`pwchange:${userId}`, 5, 300))) throw tooMany();
     const u = req.session.user;
     const ok = u.authHash ? await verify(u.authHash, body.currentAuthKey) : false;
@@ -277,7 +350,7 @@ export class AuthController implements OnModuleInit {
     const authHash = await hash(body.authKey);
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({ where: { id: userId }, data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, authHash, ...keepUnlock } });
-      await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date(), endReason: "password_changed" } });
       await notify(tx, userId, "security.password_changed");
       await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "success", ip: req.ip, detail: { only: "account password" } }, tx);
     });
@@ -293,6 +366,7 @@ export class AuthController implements OnModuleInit {
   @UseGuards(SessionGuard)
   async changePassphrase(@Body(new ZodPipe(changePassphraseSchema)) body: ChangePassphraseRequest, @Req() req: AuthedRequest): Promise<void> {
     const userId = req.session.userId;
+    await this.access.requireSelf(userId, "account.password.change");
     const at = req.session.stepUpAt;
     if (!at || Date.now() - at.getTime() > STEP_UP_WINDOW_SECONDS * 1000) {
       throw new ForbiddenException({ code: "STEP_UP_REQUIRED", message: "Re-enter your account password to continue" });
@@ -339,7 +413,7 @@ export class AuthController implements OnModuleInit {
         where: { id: user.id },
         data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, ...vaultKdfColumns(body), authHash, wrappedAccountKey: unb64(body.wrappedAccountKey) },
       });
-      await tx.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date(), endReason: "recovered" } });
       await notify(tx, user.id, "security.recovered");
       await this.audit.append({ actorId: user.id, action: "auth.recover", outcome: "success", ip: req.ip }, tx);
     });
@@ -380,7 +454,7 @@ export class AuthController implements OnModuleInit {
   @HttpCode(204)
   @UseGuards(SessionGuard)
   async logout(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response): Promise<void> {
-    await this.sessions.revoke(req.session.id);
+    await this.sessions.revoke(req.session.id, "signed_out");
     await this.audit.append({ actorId: req.session.userId, action: "auth.logout", outcome: "success", ip: req.ip });
     res.clearCookie(SESSION_COOKIE, { path: "/" });
   }

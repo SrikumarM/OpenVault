@@ -1,11 +1,14 @@
 "use client";
 
-import { createVault, encryptItemWith, encryptScopeTemplate, scopeKid, type OpenedVault, type TemplateDef } from "@pm/crypto";
+import { EntityIcon } from "@/components/entity-icon";
+import { encryptItemWith, encryptScopeTemplate, scopeKid, type OpenedVault, type TemplateDef } from "@pm/crypto";
 import { clsx } from "clsx";
 import {
   AlarmClock,
   ArrowLeft,
+  ArrowRightLeft,
   Check,
+  ChevronDown,
   Copy,
   CopyPlus,
   ExternalLink,
@@ -13,6 +16,8 @@ import {
   EyeOff,
   KeyRound,
   LayoutTemplate,
+  Lock,
+  Palette,
   Pencil,
   Plus,
   Search,
@@ -25,6 +30,7 @@ import {
   Users,
   Vault as VaultIcon,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/app-shell";
@@ -32,7 +38,10 @@ import { useDialogs } from "@/components/dialogs";
 import { MenuButton } from "@/components/menu-button";
 import { Modal } from "@/components/modal";
 import { ResizeHandle, usePaneWidth } from "@/components/resize-handle";
-import { Avatar, Badge, Button, EmptyState, ErrorText, copySecret, inputClass } from "@/components/ui";
+import { Badge, Button, EmptyState, ErrorText, copySecret, inputClass } from "@/components/ui";
+import { DeleteVaultDialog, MoveToVaultDialog, VaultDetailsDialog } from "@/components/vault-dialogs";
+import { choiceForAssigned, DefaultTemplateDialog, TemplateSelect } from "@/components/template-select";
+import { tint, vaultColor } from "@/components/vault-edge";
 import { api, ApiError } from "@/lib/api";
 import {
   effectiveTemplateId,
@@ -53,6 +62,7 @@ import {
   type ItemRow,
   type VaultData,
 } from "@/lib/items";
+import { choiceDef, resolveDefault, templateIdInVault, useLibraries, type TemplateChoice } from "@/lib/libraries";
 import { useCan } from "@/lib/manifest";
 import { useSession } from "@/lib/session";
 import { AttachmentsPanel } from "./attachments";
@@ -62,7 +72,6 @@ import { ItemDetail } from "./item-detail";
 import { ItemForm } from "./item-form";
 import { SharePanel } from "./share";
 import { ShareDialog, type ShareTarget } from "./share-dialog";
-import { TemplatesPanel } from "./templates-panel";
 import { TrashPanel } from "./trash";
 import { VaultSettingsPanel } from "./vault-settings";
 
@@ -71,12 +80,14 @@ interface Editing {
   revision: number;
   data: ItemData;
   folderId: string | null;
+  /** Existing items: the vault's copy they use. New items: what they are made from (made into a copy on save). */
   templateId: string | null;
+  choice: TemplateChoice;
   /** The folder the item is in now (existing items only), to tell whether it is being moved. */
   startFolderId: string | null;
 }
 
-type View = "items" | "templates" | "settings";
+type View = "items" | "settings";
 
 const noData = emptyVaultData;
 const defaultsFor = (tpl: TemplateDef | null): Record<string, string> => (tpl ? Object.fromEntries(tpl.fields.map((f) => [f.id, f.default ?? ""])) : {});
@@ -93,7 +104,8 @@ function primarySecret(row: ItemRow, tpl: TemplateDef | null): string {
 export default function VaultPage() {
   const router = useRouter();
   const { confirm, toast } = useDialogs();
-  const { status, account, vaults, email, adopt, reloadVaults, activeVault: active } = useSession();
+  const { status, account, vaults, email, adopt, reloadVaults, activeVault: active, lock } = useSession();
+  const libs = useLibraries();
   const [data, setData] = useState<VaultData>(noData);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -103,12 +115,13 @@ export default function VaultPage() {
   const [view, setView] = useState<View>("items");
   const [sharing, setSharing] = useState(false);
   const [moving, setMoving] = useState<ItemRow | null>(null);
+  const [relocating, setRelocating] = useState<ItemRow | null>(null);
+  const [vaultDialog, setVaultDialog] = useState<"details" | "delete" | "template" | null>(null);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [selection, setSelection] = useState<Selection>({ kind: "all" });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [binCount, setBinCount] = useState(0);
   const [loading, setLoading] = useState(true);
-  const creatingFirst = useRef(false);
   const [foldersW, setFoldersW] = usePaneWidth("pm.pane.folders", 236, 180, 360);
   const [detailW, setDetailW] = usePaneWidth("pm.pane.detail", 340, 260, 480);
 
@@ -122,7 +135,6 @@ export default function VaultPage() {
   const canHistory = useCan("vault.items.action.history");
   const canShare = useCan("vault.items.action.share");
   const canFolders = useCan("vault.items.action.folders");
-  const canTemplates = useCan("vault.templates");
   const canBin = useCan("vault.trash");
   const canSettings = useCan("vault.settings");
 
@@ -137,11 +149,10 @@ export default function VaultPage() {
     const want = asked.current;
     if (!want) return;
     if (want === "settings" && canSettings) setView("settings");
-    else if (want === "templates" && canTemplates) setView("templates");
     else if (want === "share" && canShare) setSharing(true);
     else return;
     asked.current = null;
-  }, [canSettings, canTemplates, canShare]);
+  }, [canSettings, canShare]);
 
   useEffect(() => {
     if (status === "anonymous" || status === "locked") router.replace("/login");
@@ -162,24 +173,6 @@ export default function VaultPage() {
       window.removeEventListener("pm:new-login", onNew);
     };
   }, []);
-
-  // First visit: create the personal vault (everyone has exactly one; vaults shared with you do not count).
-  useEffect(() => {
-    if (status !== "unlocked" || !account) return;
-    if (!vaults.some((v) => v.owner !== false)) {
-      if (creatingFirst.current) return; // strict mode runs effects twice; one personal vault is enough
-      creatingFirst.current = true;
-      const id = crypto.randomUUID();
-      createVault(id, account.publicKey, { name: "Personal" })
-        .then((v) => api("POST", "/vaults", v.request))
-        .then(() => api<{ csrfToken: string }>("GET", "/auth/me"))
-        .then((me) => adopt(email ?? "", me.csrfToken, account))
-        .catch((e) => {
-          creatingFirst.current = false;
-          setError(e instanceof ApiError ? e.message : "Could not create vault");
-        });
-    }
-  }, [status, account, vaults, email, adopt]);
 
   // Several syncs can overlap (a save, a folder change, switching vaults). Only the newest one may update the screen,
   // otherwise a slow answer for an older request, or for the vault you just left, would overwrite what is current.
@@ -236,10 +229,13 @@ export default function VaultPage() {
 
   const tplOf = (id: string | null): TemplateDef | null => (id ? (data.templates.get(id)?.def ?? null) : null);
 
-  function begin(folderId: string | null) {
+  /** The template offered first where a new item goes: the folder's default, else the vault's, else the login form. */
+  const defaultChoice = (folderId: string | null): TemplateChoice => resolveDefault(active ? effectiveTemplateId(data.folders, active.templateId, folderId) : null, data, libs);
+
+  function begin(folderId: string | null, choice: TemplateChoice = defaultChoice(folderId)) {
     if (!active) return;
-    const templateId = effectiveTemplateId(data.folders, active.templateId, folderId);
-    setEditing({ id: null, revision: 0, data: { ...emptyItem, values: defaultsFor(tplOf(templateId)) }, folderId, templateId, startFolderId: null });
+    const def = choiceDef(choice, data);
+    setEditing({ id: null, revision: 0, data: { ...emptyItem, values: defaultsFor(def) }, folderId, templateId: choice.kind === "vault" ? choice.id : null, choice, startFolderId: null });
   }
   const beginRef = useRef(begin);
   beginRef.current = begin;
@@ -248,20 +244,13 @@ export default function VaultPage() {
     window.addEventListener("pm:begin-new", go);
     return () => window.removeEventListener("pm:begin-new", go);
   }, []);
-  const edit = (r: ItemRow) => setEditing({ id: r.id, revision: r.revision, data: { ...emptyItem, ...r.data }, folderId: r.folderId, templateId: r.templateId, startFolderId: r.folderId });
+  const edit = (r: ItemRow) =>
+    setEditing({ id: r.id, revision: r.revision, data: { ...emptyItem, ...r.data }, folderId: r.folderId, templateId: r.templateId, choice: r.templateId ? { kind: "vault", id: r.templateId } : { kind: "login" }, startFolderId: r.folderId });
 
-  /** New items follow the template of the folder they are put in, so moving the choice re-derives the fields. */
+  /** The folder no longer decides the fields: an item keeps the template it was started with wherever it goes. */
   function chooseFolder(folderId: string | null) {
-    if (!active || !editing) return;
-    if (editing.id !== null) return setEditing({ ...editing, folderId });
-    const templateId = effectiveTemplateId(data.folders, active.templateId, folderId);
-    const changed = templateId !== editing.templateId;
-    setEditing({
-      ...editing,
-      folderId,
-      templateId,
-      data: changed ? { ...editing.data, username: "", password: "", url: "", values: defaultsFor(tplOf(templateId)) } : editing.data,
-    });
+    if (!editing) return;
+    setEditing({ ...editing, folderId });
   }
 
   async function save() {
@@ -271,15 +260,12 @@ export default function VaultPage() {
       const payload: ItemData = { ...editing.data, title: editing.data.title.trim() };
       if (editing.id === null) {
         const id = crypto.randomUUID();
+        // A library template is used through a copy kept in this vault (made now, once per template revision).
+        const templateId = await templateIdInVault(editing.choice, active, data);
         const { key, kid } = writeKey(data, active, editing.folderId);
         const enc = await encryptItemWith(key, kid, id, 1, payload);
-        await api("POST", `/vaults/${active.id}/items`, { id, type: editing.templateId ? "custom" : "login", folderId: editing.folderId, templateId: editing.templateId, ...enc });
-        // People a folder is shared with need the template to show the new item's fields.
-        const share = folderScopeOf(data, editing.folderId);
-        const tpl = editing.templateId ? data.templates.get(editing.templateId) : undefined;
-        if (share && tpl && data.ring.has(scopeKid(share.id, share.keyVersion))) {
-          await api("PUT", `/scopes/${share.id}/templates`, { templateId: tpl.id, definitionCt: await encryptScopeTemplate(data.ring.get(scopeKid(share.id, share.keyVersion))!, share.id, share.keyVersion, tpl.id, tpl.def) });
-        }
+        await api("POST", `/vaults/${active.id}/items`, { id, type: templateId ? "custom" : "login", folderId: editing.folderId, templateId, ...enc });
+        await shareTemplateCopy(editing.folderId, templateId);
       } else {
         const rev = editing.revision + 1;
         const { key, kid } = writeKey(data, active, editing.folderId, editing.id);
@@ -301,6 +287,15 @@ export default function VaultPage() {
         setEditing(null);
         await sync(active);
       }
+    }
+  }
+
+  /** People a folder is shared with cannot open the vault's templates, so they get their own copy of an item's one. */
+  async function shareTemplateCopy(folderId: string | null, templateId: string | null) {
+    const share = folderScopeOf(data, folderId);
+    const tpl = templateId ? data.templates.get(templateId) : undefined;
+    if (share && tpl && data.ring.has(scopeKid(share.id, share.keyVersion))) {
+      await api("PUT", `/scopes/${share.id}/templates`, { templateId: tpl.id, definitionCt: await encryptScopeTemplate(data.ring.get(scopeKid(share.id, share.keyVersion))!, share.id, share.keyVersion, tpl.id, tpl.def) });
     }
   }
 
@@ -335,6 +330,7 @@ export default function VaultPage() {
       const { key, kid } = writeKey(data, active, row.folderId);
       const enc = await encryptItemWith(key, kid, id, 1, { ...row.data, title: `${row.data.title} (copy)` });
       await api("POST", `/vaults/${active.id}/items`, { id, type: row.templateId ? "custom" : "login", folderId: row.folderId, templateId: row.templateId, ...enc });
+      await shareTemplateCopy(row.folderId, row.templateId);
       await sync(active);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not duplicate the item");
@@ -376,6 +372,31 @@ export default function VaultPage() {
 
   if (status !== "unlocked") return null;
 
+  // Nothing is created for you: a first vault is a choice, made here (vaults shared with you count as well).
+  if (vaults.length === 0) {
+    return (
+      <AppShell>
+        <section aria-labelledby="first-vault" className="surface relative overflow-hidden px-6 py-14 text-center sm:px-10">
+          <span aria-hidden className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-brand/10 blur-3xl" />
+          <span className="mx-auto mb-5 grid h-14 w-14 place-items-center rounded-2xl bg-brand text-on-brand shadow-card">
+            <VaultIcon className="h-6 w-6" aria-hidden />
+          </span>
+          <h1 id="first-vault" className="text-[28px] font-extrabold leading-tight">
+            Create your first vault
+          </h1>
+          <p className="mx-auto mt-2 max-w-md text-sm text-muted">
+            A vault keeps logins, keys and notes together under its own key. Make one for yourself, and more later for a team, a project or family. You can
+            share a whole vault, or single folders and items from inside it.
+          </p>
+          <Button icon={Plus} className="mt-6" onClick={() => window.dispatchEvent(new Event("pm:new-vault"))}>
+            Create a vault
+          </Button>
+          <p className="mt-4 text-xs text-muted">Vaults other people share with you appear here and in the sidebar.</p>
+        </section>
+      </AppShell>
+    );
+  }
+
   const all = [...data.items.values()];
   const q = filter.trim().toLowerCase();
   const inSelection = (r: ItemRow): boolean => {
@@ -409,59 +430,105 @@ export default function VaultPage() {
             : "All items";
   const folderTpl = selection.kind === "folder" ? tplOf(effectiveTemplateId(data.folders, active?.templateId, selection.id)) : null;
 
-  const editingTpl = editing ? tplOf(editing.templateId) : null;
-  const rootAllowed = !editing || editing.id === null || (effectiveTemplateId(data.folders, active?.templateId, null) === editing.templateId && !folderScopeOf(data, editing.startFolderId));
+  const editingTpl = editing ? choiceDef(editing.choice, data) : null;
+  const rootAllowed = !editing || editing.id === null || !folderScopeOf(data, editing.startFolderId);
   const sameShare = (folderId: string | null) => !editing || editing.id === null || (folderScopeOf(data, folderId)?.id ?? null) === (folderScopeOf(data, editing.startFolderId)?.id ?? null);
   const folderOptions = folderList(data.folders)
-    .filter(({ folder }) => !editing || editing.id === null || effectiveTemplateId(data.folders, active?.templateId, folder.id) === editing.templateId)
     .filter(({ folder }) => sameShare(folder.id))
     .map(({ folder, depth }) => ({ id: folder.id, label: `${"— ".repeat(depth)}${folder.name}` }));
   const selectedRow = selectedId ? (data.items.get(selectedId) ?? null) : null;
   const members = active?.members ?? 1;
 
-  const viewButton = (v: View, label: string, Icon: typeof LayoutTemplate) => (
-    <Button variant={view === v ? "soft" : "ghost"} icon={Icon} aria-pressed={view === v} onClick={() => setView(view === v ? "items" : v)}>
-      {label}
-    </Button>
-  );
+  const owner = active?.owner !== false;
+  const edge = active ? tint(vaultColor(active)) : undefined;
+  const others = vaults.filter((v) => v.id !== active?.id);
+
+  // "New": the template offered first here, then your templates and the organization's, then the login form.
+  const here = selection.kind === "folder" ? selection.id : null;
+  const firstChoice = active ? defaultChoice(here) : ({ kind: "login" } as TemplateChoice);
+  const firstDef = choiceDef(firstChoice, data);
+  const fieldsHint = (def: TemplateDef) => def.fields.slice(0, 3).map((f) => f.label).join(", ");
+  const newItems = [
+    ...(firstChoice.kind !== "login" && firstDef ? [{ id: "default", section: "Default here", label: firstDef.name, hint: fieldsHint(firstDef), icon: LayoutTemplate, onSelect: () => begin(here, firstChoice) }] : []),
+    { id: "login", section: firstChoice.kind !== "login" ? "Other" : undefined, label: "Login", hint: "Username, password, website", icon: KeyRound, onSelect: () => begin(here, { kind: "login" }) },
+    ...libs.templates.map((t, i) => ({
+      id: `${t.libraryId}:${t.id}`,
+      section: i === 0 || libs.templates[i - 1]!.scope !== t.scope ? (t.scope === "builtin" ? "Built-in" : t.scope === "personal" ? "My templates" : "Organization") : undefined,
+      label: t.def.name,
+      hint: fieldsHint(t.def),
+      icon: LayoutTemplate,
+      onSelect: () => begin(here, { kind: "library", template: t }),
+    })),
+    { id: "manage", section: " ", label: "Manage templates…", icon: SlidersHorizontal, onSelect: () => router.push("/templates") },
+  ];
 
   return (
     <AppShell>
       <header className="flex flex-wrap items-center gap-3">
-        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-brand text-on-brand">
-          <VaultIcon className="h-5 w-5" aria-hidden />
-        </span>
+        <Link
+          href="/vaults"
+          aria-label="Back to all vaults"
+          title="All vaults"
+          className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-panel text-muted shadow-card ring-1 ring-line/70 transition hover:text-ink hover:ring-brand/40"
+        >
+          <ArrowLeft className="h-[18px] w-[18px]" aria-hidden />
+        </Link>
+        <span aria-hidden className="h-12 w-1 shrink-0 rounded-full" style={{ background: edge }} />
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-2xl font-bold tracking-tight">{active?.meta.name ?? "Vault"}</h1>
+          <div className="flex items-center gap-1">
+            <h1 className="truncate text-[28px] font-extrabold leading-tight">{active?.meta.name ?? "Vault"}</h1>
+            {active && (
+              <MenuButton
+                label={`Vault actions for ${active.meta.name}`}
+                items={[
+                  ...(canShare ? [{ label: members > 1 ? `Share vault (${members - 1})` : "Share vault", icon: Share2, onSelect: () => setSharing(true) }] : []),
+                  ...(owner ? [{ label: "Name and colour", icon: Palette, onSelect: () => setVaultDialog("details") }] : []),
+                  ...(canSettings
+                    ? [{ label: active.templateId && data.templates.get(active.templateId) ? `Template for new items (${data.templates.get(active.templateId)!.def.name})…` : "Template for new items…", icon: LayoutTemplate, onSelect: () => setVaultDialog("template") }]
+                    : []),
+                  ...(canSettings ? [{ label: "Vault settings", icon: SlidersHorizontal, onSelect: () => setView("settings") }] : []),
+                  { label: "Lock", icon: Lock, onSelect: lock },
+                  ...(owner ? [{ label: "Delete vault", icon: Trash2, danger: true, onSelect: () => setVaultDialog("delete") }] : []),
+                ]}
+              />
+            )}
+          </div>
           <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
             <Badge tone={active?.owner === false ? "info" : "brand"}>{active?.owner === false ? "Shared with you" : "Owner"}</Badge>
             <Badge tone="neutral">
               <Users className="h-3 w-3" aria-hidden /> {members} {members === 1 ? "person" : "people"}
             </Badge>
             <span>
-              {data.items.size} {data.items.size === 1 ? "item" : "items"} · encrypted on this device
+              {data.items.size} {data.items.size === 1 ? "item" : "items"}, encrypted on this device
             </span>
+            {active?.meta.description && <span className="truncate">{active.meta.description}</span>}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           {canShare && (
             <Button variant="ghost" icon={Share2} onClick={() => setSharing(true)}>
               Share
             </Button>
           )}
-          {canTemplates && viewButton("templates", "Templates", LayoutTemplate)}
-          {canSettings && viewButton("settings", "Vault settings", SlidersHorizontal)}
           {canCreate && view === "items" && selection.kind !== "bin" && (
-            <Button icon={Plus} onClick={() => begin(selection.kind === "folder" ? selection.id : null)}>
-              New login
-            </Button>
+            <div className="inline-flex">
+              <Button icon={Plus} className="rounded-r-none" onClick={() => begin(here)}>
+                {firstChoice.kind === "login" || !firstDef ? "New login" : `New ${firstDef.name}`}
+              </Button>
+              <MenuButton
+                label="New item from a template"
+                items={newItems}
+                trigger={<ChevronDown className="h-4 w-4" aria-hidden />}
+                triggerClassName="grid h-full min-h-9 w-9 place-items-center rounded-r-lg border-l border-on-brand/25 bg-brand text-on-brand transition hover:bg-brand-2"
+              />
+            </div>
           )}
         </div>
       </header>
       <ErrorText error={error} />
 
       {view !== "items" && active ? (
-        <section className="animate-fade-up rounded-2xl border border-line bg-panel shadow-card">
+        <section className="animate-fade-up surface">
           <div className="flex items-center gap-2 border-b border-line px-4 py-3">
             <button type="button" onClick={() => setView("items")} className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-medium text-muted hover:bg-brand-soft hover:text-brand">
               <ArrowLeft className="h-4 w-4" aria-hidden /> Back to items
@@ -469,23 +536,19 @@ export default function VaultPage() {
             <span className="text-line" aria-hidden>
               /
             </span>
-            <h2 className="text-sm font-semibold">{view === "templates" ? "Templates" : "Vault settings"}</h2>
+            <h2 className="text-sm font-semibold">Vault settings</h2>
           </div>
           <div className="p-4 sm:p-5">
-            {view === "templates" ? (
-              <TemplatesPanel vault={active} templates={data.templates} items={data.items} folders={data.folders} onChanged={() => sync(active)} onVaultChanged={reloadVaults} />
-            ) : (
-              <VaultSettingsPanel vault={active} itemCount={data.items.size} />
-            )}
+            <VaultSettingsPanel vault={active} itemCount={data.items.size} />
           </div>
         </section>
       ) : (
         <div
-          className="overflow-hidden rounded-2xl border border-line bg-panel shadow-card lg:flex lg:h-[calc(100vh-13rem)] lg:min-h-[32rem]"
+          className="overflow-hidden surface lg:flex lg:h-[calc(100vh-12.5rem)] lg:min-h-[32rem]"
           style={{ ["--fw" as string]: `${foldersW}px`, ["--dw" as string]: `${detailW}px` }}
         >
           {active && (
-            <aside aria-label="Folders" className="max-h-80 overflow-auto border-b border-line bg-raised/40 p-3 lg:max-h-none lg:w-[var(--fw)] lg:shrink-0 lg:border-b-0">
+            <aside aria-label="Folders" style={{ boxShadow: `inset 4px 0 0 ${edge}` }} className="max-h-80 overflow-auto border-b border-line bg-raised/50 p-3 pl-4 lg:max-h-none lg:w-[var(--fw)] lg:shrink-0 lg:border-b-0">
               <FoldersPanel
                 canManage={canFolders}
                 vault={active}
@@ -510,11 +573,11 @@ export default function VaultPage() {
             <div className="min-w-0 flex-1 overflow-auto p-4">
               <div className="mb-4">
                 <h2 className="flex items-center gap-2 text-base font-semibold">
-                  <Trash2 className="h-4 w-4 text-danger" aria-hidden /> Recycle bin
+                  <Trash2 className="h-4 w-4 text-muted" aria-hidden /> Recycle bin
                 </h2>
                 <p className="text-xs text-muted">Deleted items and folders of this vault. Restore them, or erase them for good.</p>
               </div>
-              <TrashPanel ring={data.ring} vault={active} folders={data.folders} templates={data.templates} vaultTemplateId={active.templateId ?? null} onChanged={() => void reload(active)} />
+              <TrashPanel vault={active} data={data} onChanged={() => void reload(active)} />
             </div>
           ) : (
             <>
@@ -553,7 +616,7 @@ export default function VaultPage() {
                       </EmptyState>
                     </div>
                   ) : (
-                    <ul className="divide-y divide-line">
+                    <ul className="space-y-0.5 p-2">
                       {rows.map((r) => {
                         const tpl = tplOf(r.templateId);
                         const secret = primarySecret(r, tpl);
@@ -566,12 +629,11 @@ export default function VaultPage() {
                           <li
                             key={r.id}
                             onClick={() => setSelectedId(r.id)}
-                            className={clsx("group relative cursor-pointer px-4 py-2.5 transition", on ? "bg-brand-soft" : "hover:bg-raised")}
+                            className={clsx("group relative cursor-pointer rounded-xl px-3 py-2.5 transition", on ? "bg-brand-soft ring-1 ring-brand/20" : "hover:bg-raised")}
                           >
-                            {on && <span className="absolute inset-y-1.5 left-0 w-[3px] rounded-r bg-brand" aria-hidden />}
                             <div className="flex items-center justify-between gap-3">
                               <div className="flex min-w-0 items-center gap-3">
-                                <Avatar name={r.data.title} size="sm" />
+                                <EntityIcon icon={r.data.icon} name={r.data.title} size="sm" />
                                 <div className="min-w-0">
                                   <p className="flex items-center gap-1.5 text-sm font-semibold">
                                     <span className="truncate">{r.data.title}</span>
@@ -635,6 +697,7 @@ export default function VaultPage() {
                                     ...(canShare ? [{ label: data.scopes.has(r.id) ? `Share item (${data.scopes.get(r.id)!.members.length})` : "Share item", icon: Share2, onSelect: () => setShareTarget({ scopeType: "ITEM", scopeId: r.id, name: r.data.title }) }] : []),
                                     ...(canDuplicate ? [{ label: "Duplicate", icon: CopyPlus, onSelect: () => void duplicate(r) }] : []),
                                     ...(canEdit ? [{ label: "Move to folder…", icon: FolderInput, onSelect: () => setMoving(r) }] : []),
+                                    ...(canDelete && others.length > 0 && !data.scopes.has(r.id) && !folderScopeOf(data, r.folderId) ? [{ label: "Move to another vault…", icon: ArrowRightLeft, onSelect: () => setRelocating(r) }] : []),
                                     ...(canDelete ? [{ label: "Move to recycle bin", icon: Trash2, danger: true, onSelect: () => void remove(r) }] : []),
                                   ]}
                                 />
@@ -712,7 +775,12 @@ export default function VaultPage() {
       )}
 
       {editing && active && (
-        <Modal side title={editing.id ? "Edit login" : editingTpl ? `New ${editingTpl.name}` : "New login"} description={editing.id ? `Saving keeps the current version in the history.` : "Encrypted in your browser before it is sent."} onClose={() => setEditing(null)}>
+        <Modal
+          side
+          title={editing.id ? (editingTpl ? `Edit ${editingTpl.name}` : "Edit login") : editingTpl ? `New ${editingTpl.name}` : "New login"}
+          description={editing.id ? `Saving keeps the current version in the history.` : "Encrypted in your browser before it is sent."}
+          onClose={() => setEditing(null)}
+        >
           <div className="space-y-5">
             <ItemForm
               data={editing.data}
@@ -722,7 +790,29 @@ export default function VaultPage() {
               onFolderChange={chooseFolder}
               folderOptions={folderOptions}
               rootAllowed={rootAllowed}
-              folderLocked={editing.id ? "An item can only move to folders that use the same template." : editingTpl ? `Fields come from the template "${editingTpl.name}".` : undefined}
+              folderLocked={editing.id && folderScopeOf(data, editing.startFolderId) ? "Items in a shared folder stay inside it." : undefined}
+              header={
+                editing.id === null ? (
+                  // A new item can use any template; switching starts the fields again (the title and notes stay).
+                  <TemplateSelect
+                    label="Template"
+                    value={editing.choice}
+                    data={data}
+                    onChange={(v) => {
+                      if (v.kind === "inherit") return;
+                      const def = choiceDef(v, data);
+                      setEditing({ ...editing, choice: v, templateId: v.kind === "vault" ? v.id : null, data: { ...editing.data, username: "", password: "", url: "", values: defaultsFor(def) } });
+                    }}
+                  />
+                ) : editingTpl ? (
+                  <p className="flex items-center gap-2 rounded-xl bg-raised px-3 py-2 text-xs text-muted">
+                    <LayoutTemplate className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                    <span className="min-w-0 flex-1">
+                      Fields from the template <strong className="font-semibold text-ink">{editingTpl.name}</strong>. An item keeps its template.
+                    </span>
+                  </p>
+                ) : undefined
+              }
               onSubmit={() => void save()}
               onCancel={() => setEditing(null)}
             />
@@ -745,7 +835,7 @@ export default function VaultPage() {
       )}
 
       {moving && active && (
-        <Modal title={`Move "${moving.data.title}"`} description="An item can only go to a place that uses the same template." size="sm" onClose={() => setMoving(null)}>
+        <Modal title={`Move "${moving.data.title}"`} description="Items in a shared folder stay inside it." size="sm" onClose={() => setMoving(null)}>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -757,9 +847,8 @@ export default function VaultPage() {
             <label className="block space-y-1.5">
               <span className="text-sm font-medium">Folder</span>
               <select name="folder" defaultValue={moving.folderId ?? "__root"} className={inputClass}>
-                {effectiveTemplateId(data.folders, active.templateId, null) === moving.templateId && !folderScopeOf(data, moving.folderId) && <option value="__root">Vault root</option>}
+                {!folderScopeOf(data, moving.folderId) && <option value="__root">Vault root</option>}
                 {folderList(data.folders)
-                  .filter(({ folder }) => effectiveTemplateId(data.folders, active.templateId, folder.id) === moving.templateId)
                   .filter(({ folder }) => (folderScopeOf(data, folder.id)?.id ?? null) === (folderScopeOf(data, moving.folderId)?.id ?? null))
                   .map(({ folder, depth }) => (
                     <option key={folder.id} value={folder.id}>
@@ -778,6 +867,38 @@ export default function VaultPage() {
           </form>
         </Modal>
       )}
+
+      {relocating && active && (
+        <MoveToVaultDialog
+          vault={active}
+          data={data}
+          row={relocating}
+          onClose={() => setRelocating(null)}
+          onMoved={async (to) => {
+            const title = relocating.data.title;
+            setRelocating(null);
+            if (selectedId === relocating.id) setSelectedId(null);
+            await reloadVaults();
+            await sync(active);
+            toast(`Moved "${title}" to ${to.meta.name}.`);
+          }}
+        />
+      )}
+      {vaultDialog === "details" && active && <VaultDetailsDialog vault={active} onClose={() => setVaultDialog(null)} />}
+      {vaultDialog === "template" && active && (
+        <DefaultTemplateDialog
+          target={{ kind: "vault" }}
+          vault={active}
+          data={data}
+          current={choiceForAssigned(active.templateId, data, libs.find)}
+          onClose={() => setVaultDialog(null)}
+          onSaved={async () => {
+            await reloadVaults();
+            await sync(active);
+          }}
+        />
+      )}
+      {vaultDialog === "delete" && active && <DeleteVaultDialog vault={active} onClose={() => setVaultDialog(null)} onDeleted={() => toast(`Deleted the vault "${active.meta.name}".`)} />}
 
       {shareTarget && active && <ShareDialog vault={active} data={data} target={shareTarget} onClose={() => setShareTarget(null)} onChanged={() => sync(active)} />}
 

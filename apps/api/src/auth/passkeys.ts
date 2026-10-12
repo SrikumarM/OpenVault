@@ -24,7 +24,7 @@ import {
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { idSchema, passkeyRegisterOptionsSchema, passkeyVerifySchema, type PasskeyRegisterOptionsRequest, type PasskeyVerifyRequest } from "@pm/validation";
-import { STEP_UP_WINDOW_SECONDS } from "../access/access.service";
+import { AccessService, STEP_UP_WINDOW_SECONDS } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
@@ -192,6 +192,12 @@ export class PasskeyService {
   }
 }
 
+/**
+ * Your own passkeys (own scope). Registering is bound to the session: the WebAuthn ceremony runs on your device for your
+ * account, and no route here takes a user id, so nobody can add a passkey to someone else. Changing them needs
+ * `account.passkeys.manage` (the Member role has it unless the organization took it out); an administrator can only
+ * remove someone's passkeys, with `member.reset_passkeys`.
+ */
 @Controller("auth/passkeys")
 @UseGuards(SessionGuard)
 export class PasskeysController {
@@ -199,7 +205,13 @@ export class PasskeysController {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly passkeys: PasskeyService,
+    private readonly access: AccessService,
   ) {}
+
+  private async allowed(req: AuthedRequest): Promise<void> {
+    await this.access.requireSelf(req.session.userId, "account.passkeys.manage");
+    this.requireStepUp(req);
+  }
 
   private requireStepUp(req: AuthedRequest): void {
     const at = req.session.stepUpAt;
@@ -217,7 +229,7 @@ export class PasskeysController {
   @Post("register/options")
   @HttpCode(200)
   async registerOptions(@Body() raw: unknown, @Req() req: AuthedRequest) {
-    this.requireStepUp(req);
+    await this.allowed(req);
     const body = new ZodPipe(passkeyRegisterOptionsSchema).transform(raw ?? {}) as PasskeyRegisterOptionsRequest;
     return this.passkeys.registrationOptions(req.session.user, !!body.signIn);
   }
@@ -225,7 +237,7 @@ export class PasskeysController {
   @Post("register/verify")
   @HttpCode(201)
   async registerVerify(@Body(new ZodPipe(passkeyVerifySchema)) body: PasskeyVerifyRequest, @Req() req: AuthedRequest) {
-    this.requireStepUp(req);
+    await this.allowed(req);
     const created = await this.passkeys.register(req.session.user, body);
     await notify(this.prisma, req.session.userId, "security.passkey_added", { name: body.name });
     await this.audit.append({ actorId: req.session.userId, action: "auth.passkey_add", outcome: "success", ip: req.ip });
@@ -235,7 +247,7 @@ export class PasskeysController {
   @Delete(":id")
   @HttpCode(204)
   async remove(@Param("id", new ZodPipe(idSchema)) id: string, @Req() req: AuthedRequest): Promise<void> {
-    this.requireStepUp(req);
+    await this.allowed(req);
     const { count } = await this.prisma.webAuthnCredential.deleteMany({ where: { id, userId: req.session.userId } });
     if (count !== 1) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
     await notify(this.prisma, req.session.userId, "security.passkey_removed");

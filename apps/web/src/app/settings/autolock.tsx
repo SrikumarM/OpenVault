@@ -1,17 +1,12 @@
 "use client";
 
-import { deriveLoginAuthKey, type LoginKeys } from "@pm/crypto";
 import { Timer } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { Button, Card, ErrorText, Field, Notice, inputClass } from "@/components/ui";
+import { Button, Card, ErrorText, Notice, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { AUTOLOCK_MINUTES, HIDDEN_MINUTES } from "@/lib/autolock";
 import { useSession } from "@/lib/session";
-
-async function stepUp(password: string): Promise<void> {
-  const keys = await api<LoginKeys>("GET", "/auth/keys");
-  await api("POST", "/auth/step-up", { authKey: await deriveLoginAuthKey(password, keys.kdfSalt, keys.kdfParams) });
-}
+import { CANCELLED, useStepUp } from "@/lib/step-up";
 
 const label = (m: number) => (m === 0 ? "Never" : m < 1 ? `${Math.round(m * 60)} seconds` : m === 1 ? "1 minute" : m === 60 ? "1 hour" : `${m} minutes`);
 
@@ -22,6 +17,7 @@ const label = (m: number) => (m === 0 ? "Never" : m < 1 ? `${Math.round(m * 60)}
 export function AutoLockCard({ canAdmin }: { canAdmin: boolean }) {
   const { autoLock } = useSession();
   const { prefs, setPrefs, policyMax, reloadPolicy } = autoLock;
+  const { run } = useStepUp();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -35,9 +31,8 @@ export function AutoLockCard({ canAdmin }: { canAdmin: boolean }) {
     setError(null);
     setNotice(null);
     try {
-      await stepUp(String(f.get("password")));
       const v = Number(f.get("limit"));
-      await api("PUT", "/settings/security", { maxIdleLockMinutes: v > 0 ? v : null });
+      if ((await run(() => api("PUT", "/settings/security", { maxIdleLockMinutes: v > 0 ? v : null }))) === CANCELLED) return;
       await reloadPolicy();
       setNotice(v > 0 ? `Nobody can choose a longer auto-lock than ${label(v)} now.` : "The organization no longer limits the auto-lock.");
     } catch (err) {
@@ -92,7 +87,6 @@ export function AutoLockCard({ canAdmin }: { canAdmin: boolean }) {
               ))}
             </select>
           </label>
-          <Field name="password" type="password" label="Confirm with account password (auto-lock limit)" required autoComplete="current-password" />
           <Button type="submit">Save limit</Button>
         </form>
       )}

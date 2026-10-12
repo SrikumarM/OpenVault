@@ -28,8 +28,12 @@ export class SessionGuard implements CanActivate {
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
-    const session = await this.sessions.resolve(readCookie(req.headers.cookie, SESSION_COOKIE));
-    if (!session) throw new UnauthorizedException({ code: "UNAUTHENTICATED", message: "Authentication required" });
+    const { session, ended } = await this.sessions.inspect(readCookie(req.headers.cookie, SESSION_COOKIE));
+    if (!session) {
+      // The same code as always; for a session that ended, why (so the sign-in screen can say an administrator signed
+      // you out, or that it was idle too long, instead of nothing).
+      throw new UnauthorizedException({ code: "UNAUTHENTICATED", message: "Authentication required", ...(ended ? { details: { reason: ended } } : {}) });
+    }
 
     if (UNSAFE.has(req.method)) {
       const sent = req.headers["x-csrf-token"];

@@ -1,9 +1,9 @@
 "use client";
 
-import { deriveLoginAuthKey, type LoginKeys } from "@pm/crypto";
 import { useState } from "react";
 import { Button, Card, ErrorText, Field } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { CANCELLED, useStepUp } from "@/lib/step-up";
 
 interface Retention {
   days: number | null;
@@ -11,13 +11,9 @@ interface Retention {
   forwarding: { enabled: boolean; forwardedSeq: string };
 }
 
-async function stepUp(password: string): Promise<void> {
-  const keys = await api<LoginKeys>("GET", "/auth/keys");
-  await api("POST", "/auth/step-up", { authKey: await deriveLoginAuthKey(password, keys.kdfSalt, keys.kdfParams) });
-}
-
 /** Retention and forwarding. Purged events are replaced by a chain anchor, so integrity checks keep passing. */
 export function RetentionCard() {
+  const { run: confirmed } = useStepUp();
   const [state, setState] = useState<Retention | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -28,20 +24,29 @@ export function RetentionCard() {
     const f = new FormData(target.form ?? target);
     setError(null);
     setNotice(null);
+    // The account password is asked in a popup only when the server wants it (once per five minutes).
     try {
-      await stepUp(String(f.get("password")));
       if (action === "save") {
         const raw = String(f.get("days") ?? "").trim();
-        await api("POST", "/audit/retention", { days: raw === "" ? null : Number(raw) });
+        if ((await confirmed(() => api("POST", "/audit/retention", { days: raw === "" ? null : Number(raw) }))) === CANCELLED) return;
         setNotice(raw === "" ? "Events are kept forever." : `Events older than ${raw} days will be removed.`);
       } else if (action === "purge") {
-        const r = await api<{ removed: number }>("POST", "/audit/purge");
+        const r = await confirmed(() => api<{ removed: number }>("POST", "/audit/purge"), {
+          confirm: true,
+          destructive: true,
+          title: "Remove old events now?",
+          message: "Events older than the retention period are deleted for good. A chain anchor keeps integrity checks passing.",
+          confirmLabel: "Purge now",
+        });
+        if (r === CANCELLED) return;
         setNotice(`${r.removed} old events removed.`);
       } else if (action === "forward") {
-        const r = await api<{ sent: number }>("POST", "/audit/forward");
+        const r = await confirmed(() => api<{ sent: number }>("POST", "/audit/forward"));
+        if (r === CANCELLED) return;
         setNotice(`${r.sent} events delivered.`);
       }
-      setState(await api<Retention>("GET", "/audit/retention"));
+      const shown = await confirmed(() => api<Retention>("GET", "/audit/retention"));
+      if (shown !== CANCELLED) setState(shown);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong");
     }
@@ -62,7 +67,6 @@ export function RetentionCard() {
       )}
       <form className="space-y-3" onSubmit={(e) => run(e, "show")}>
         <Field name="days" type="number" min={30} max={3650} label="Keep events for (days, empty = forever)" placeholder="365" defaultValue={state?.days ?? ""} />
-        <Field name="password" type="password" label="Confirm with account password" required autoComplete="current-password" />
         <div className="flex flex-wrap gap-2">
           <Button type="submit" variant="ghost">
             Show settings

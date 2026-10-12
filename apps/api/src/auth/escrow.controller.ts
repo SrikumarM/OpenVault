@@ -98,6 +98,7 @@ export class EscrowController {
   @HttpCode(204)
   async enroll(@Body(new ZodPipe(escrowEnrollSchema)) body: EscrowEnrollRequest, @Req() req: AuthedRequest): Promise<void> {
     const me = req.session.userId;
+    await this.access.requireSelf(me, "account.escrow.enroll");
     const m = await this.myMembership(me);
     if (!m.org.escrowPublicKey) throw new ConflictException({ code: "ESCROW_DISABLED", message: "Escrow is not enabled" });
     await this.prisma.$transaction(async (tx) => {
@@ -111,6 +112,7 @@ export class EscrowController {
   @HttpCode(204)
   async withdraw(@Req() req: AuthedRequest): Promise<void> {
     const me = req.session.userId;
+    await this.access.requireSelf(me, "account.escrow.enroll");
     const m = await this.myMembership(me);
     await this.prisma.$transaction(async (tx) => {
       await tx.membership.update({ where: { id: m.id }, data: { escrowEnvelope: null, escrowEnrolledAt: null } });

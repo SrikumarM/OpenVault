@@ -1,5 +1,6 @@
 "use client";
 
+import { EntityIcon } from "@/components/entity-icon";
 import {
   decryptFolderNameWith,
   decryptItemWith,
@@ -15,7 +16,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { Modal } from "@/components/modal";
-import { Avatar, Badge, Button, EmptyState, ErrorText, PageHeader } from "@/components/ui";
+import { Badge, Button, EmptyState, ErrorText, PageHeader } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { emptyItem, folderList, subtitleOf, type FolderRow, type ItemData, type ItemRow } from "@/lib/items";
 import { useSession } from "@/lib/session";
@@ -124,7 +125,7 @@ export default function SharedWithMe() {
           <h2 className="text-sm font-semibold">Whole vaults</h2>
           <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {wholeVaults.map((v) => (
-              <li key={v.id} className="flex items-center gap-3 rounded-2xl border border-line bg-panel p-4 shadow-card">
+              <li key={v.id} className="flex items-center gap-3 surface p-4 shadow-card">
                 <span className="grid h-10 w-10 place-items-center rounded-xl bg-brand-soft text-brand">
                   <Users className="h-5 w-5" aria-hidden />
                 </span>
@@ -157,7 +158,7 @@ export default function SharedWithMe() {
       ) : (
         <div className="space-y-4">
           {opened.map((o, idx) => (
-            <section key={o.share.scope.id} aria-label={`Shared ${o.share.scope.scopeType === "FOLDER" ? "folder" : "item"} ${o.title}`} className="overflow-hidden rounded-2xl border border-line bg-panel shadow-card">
+            <section key={o.share.scope.id} aria-label={`Shared ${o.share.scope.scopeType === "FOLDER" ? "folder" : "item"} ${o.title}`} className="overflow-hidden surface">
               <header className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3">
                 <span className="grid h-9 w-9 place-items-center rounded-xl bg-brand-soft text-brand">
                   {o.share.scope.scopeType === "FOLDER" ? <Folder className="h-4 w-4" aria-hidden /> : <KeyRound className="h-4 w-4" aria-hidden />}
@@ -182,7 +183,7 @@ export default function SharedWithMe() {
                     const where = r.folderId && r.folderId !== o.share.scope.scopeId ? o.folders.get(r.folderId)?.name : null;
                     return (
                       <li key={r.id} className="flex items-center gap-3 px-4 py-2.5">
-                        <Avatar name={r.data.title} size="sm" />
+                        <EntityIcon icon={r.data.icon} name={r.data.title} size="sm" />
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-semibold">{r.data.title}</p>
                           <p className="truncate text-xs text-muted">

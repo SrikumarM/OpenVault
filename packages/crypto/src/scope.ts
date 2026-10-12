@@ -199,3 +199,21 @@ export async function rewrapGoverned(ring: Keyring, g: Governed, toKey: Uint8Arr
 }
 
 export const randomScopeKeyId = (): string => crypto.randomUUID();
+
+// ---- moving an item to another vault ----
+
+/** The small keys of one item, as the server lists them (`GET /items/:id/keys`). */
+export interface ItemKeys {
+  item: { id: string; revision: number; wrappedDek: string };
+  versions: { id: string; itemId: string; revision: number; wrappedDek: string }[];
+  attachments: { id: string; wrappedKey: string }[];
+}
+
+/**
+ * Re-wraps an item's key, the keys of its earlier versions and of its files under another vault's key. Payloads are not
+ * bound to a vault, so nothing else changes: the server swaps these and moves the rows.
+ */
+export async function rewrapItemForVault(ring: Keyring, keys: ItemKeys, toKey: Uint8Array, toKid: string) {
+  const r = await rewrapGoverned(ring, { items: [keys.item], versions: keys.versions, attachments: keys.attachments, folders: [], scopes: [] }, toKey, toKid);
+  return { wrappedDek: r.items[0]!.wrappedDek, versions: r.versions, attachments: r.attachments };
+}

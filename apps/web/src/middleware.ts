@@ -5,6 +5,15 @@ import { NextResponse, type NextRequest } from "next/server";
  * execute. 'wasm-unsafe-eval' is required for the Argon2id WebAssembly build (not for JS eval).
  */
 export function middleware(request: NextRequest) {
+  // 127.0.0.1 and [::1] are this machine, but to the browser a different site than localhost: the API would refuse the
+  // origin and passkeys do not work on IP addresses. Send them to the same page on localhost. Only browsers opening a
+  // page need this; health probes and scripts calling 127.0.0.1 (inside the container, too) get their answer as is.
+  const host = request.headers.get("host") ?? "";
+  const loopback = host.match(/^(?:127\.0\.0\.1|\[::1\])(:\d+)?$/);
+  if (loopback && request.headers.get("sec-fetch-mode") === "navigate") {
+    const proto = request.headers.get("x-forwarded-proto") ?? "http";
+    return NextResponse.redirect(`${proto}://localhost${loopback[1] ?? ""}${request.nextUrl.pathname}${request.nextUrl.search}`, 308);
+  }
   const nonce = btoa(crypto.randomUUID());
   const dev = process.env.NODE_ENV !== "production";
   const csp = [

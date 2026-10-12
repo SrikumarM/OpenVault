@@ -70,11 +70,11 @@ describe("roles, permissions and the menu", () => {
     const { owner, mia } = await world();
 
     const everyone = await manifest(mia);
-    expect(routes(everyone.nodes)).toEqual(["/dashboard", "/vault", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/settings"]); // no Audit, Access or Roles
+    expect(routes(everyone.nodes)).toEqual(["/dashboard", "/vaults", "/vault", "/templates", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/settings", "/account"]); // no Audit, Users or Roles
     expect(keys(everyone.nodes)).not.toContain("admin");
 
     const full = await manifest(owner);
-    expect(routes(full.nodes)).toEqual(["/dashboard", "/vault", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/audit", "/access", "/access/roles", "/settings"]);
+    expect(routes(full.nodes)).toEqual(["/dashboard", "/vaults", "/vault", "/templates", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/audit", "/access/users", "/access/roles", "/settings", "/account"]);
     const admin = full.nodes.find((n) => n.key === "admin")!;
     expect(admin).toMatchObject({ route: null });
     expect(admin.children.map((c) => c.key)).toContain("admin.audit"); // the heading holds its pages
@@ -86,7 +86,7 @@ describe("roles, permissions and the menu", () => {
     await as(owner).send("put", `/members/${mia.userId}/roles`).send({ roleIds: [auditorId] }).expect(200);
     const after = await manifest(mia);
     expect(after.permVersion).toBeGreaterThan(before);
-    expect(routes(after.nodes)).toEqual(["/dashboard", "/vault", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/audit", "/access", "/access/roles", "/settings"]);
+    expect(routes(after.nodes)).toEqual(["/dashboard", "/vaults", "/vault", "/templates", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/audit", "/access/users", "/access/roles", "/settings", "/account"]);
     expect(after.allowed).not.toContain("admin.roles.action.create"); // an auditor can look but not change
   });
 
@@ -100,7 +100,7 @@ describe("roles, permissions and the menu", () => {
     expect(none.allowed).not.toContain("vault.templates");
 
     const mine = await manifest(owner, vault);
-    expect(mine.allowed).toEqual(expect.arrayContaining(["vault.items", "vault.templates", "vault.trash", "vault.settings", "vault.items.action.delete", "vault.items.action.view_decrypted"]));
+    expect(mine.allowed).toEqual(expect.arrayContaining(["vault.items", "vault.trash", "vault.settings", "vault.items.action.delete", "vault.items.action.view_decrypted"]));
 
     // a read-only member sees the logins and can reveal them, but nothing that changes or manages
     await prisma.keyEnvelope.create({ data: { vaultId: vault, userId: mia.userId, keyVersion: 1, envelope: Buffer.alloc(100, 3) } });
@@ -126,9 +126,9 @@ describe("roles, permissions and the menu", () => {
     const admin = roles.find((r: { name: string }) => r.name === "Admin");
     expect(admin.permissions).toContain("member.invite");
     expect(admin.permissions).not.toContain("role.create"); // critical permissions stay with owners
-    expect(roles.every((r: { permissions: string[] }) => r.permissions.every((p) => !/^(item|vault\.(?!menu)|folder|template|sharing\.(?!menu))/.test(p)))).toBe(true); // never vault contents
+    expect(roles.every((r: { permissions: string[] }) => r.permissions.every((p) => !/^(item|vault\.(?!menu|create$)|folder|template\.|sharing\.(?!menu))/.test(p)))).toBe(true); // never vault contents
 
-    const body = { name: "Helpdesk", description: "Invites people", permissions: ["member.read", "member.invite", "organization.menu.view"] };
+    const body = { name: "Helpdesk", description: "Invites people", permissions: ["member.read", "member.invite", "organization.read"] };
     expect((await as(owner).send("post", "/roles").send(body).expect(403)).body.error.code).toBe("STEP_UP_REQUIRED");
     await stepUp(owner);
     const made = (await as(owner).send("post", "/roles").send(body).expect(201)).body;
@@ -162,7 +162,7 @@ describe("roles, permissions and the menu", () => {
     const { owner, mia, noah } = await world();
     await stepUp(owner);
     // Mia becomes a role manager with a few permissions of her own
-    const manager = (await as(owner).send("post", "/roles").send({ name: "Role manager", permissions: ["role.read", "role.create", "role.assign", "organization.menu.view", "member.read"] }).expect(201)).body;
+    const manager = (await as(owner).send("post", "/roles").send({ name: "Role manager", permissions: ["role.read", "role.create", "role.assign", "organization.read", "member.read"] }).expect(201)).body;
     await as(owner).send("put", `/members/${mia.userId}/roles`).send({ roleIds: [manager.id] }).expect(200);
     await stepUp(mia);
 

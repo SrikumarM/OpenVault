@@ -41,7 +41,7 @@ export default defineConfig({
     {
       command: `corepack pnpm exec next dev -p ${WEB_PORT}`,
       url: `http://localhost:${WEB_PORT}/login`,
-      env: { API_ORIGIN: `http://localhost:${API_PORT}` },
+      env: { API_ORIGIN: `http://localhost:${API_PORT}`, PM_DEV_KEEP_PAGES: "1" },
       reuseExistingServer: false,
       timeout: 180_000,
     },

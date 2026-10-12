@@ -19,7 +19,9 @@ Status: **Draft (Phase 0/1).** Source of truth: [apps/api/prisma/schema.prisma](
 | Identity | `User`, `Session`, `Device`, `Invitation` |
 | Org / RBAC | `Organization`, `Membership`, `Team`, `Role`, `Grant` |
 | Data | `Vault`, `KeyEnvelope`, `Folder`, `Item` |
-| Audit | `AuditEvent` |
+| Audit | `AuditEvent` (indexes on `at`, `actorId`+`at`, `action`+`at` for the viewer's filters) |
+| Organization icons | `OrgIcon` (PNG, ≤ 32 KB, unique name per organization) |
+| Sharing rules | `ShareRule` (encrypted definition, plain recipients), `ShareRuleItem` (items a rule shared) |
 
 ## Notes and open items
 

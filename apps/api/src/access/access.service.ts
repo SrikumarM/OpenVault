@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { evaluate, PERMISSIONS, type Grant, type Result, type Scope } from "@pm/authorization";
 import { PrismaService } from "../common/prisma.service";
 import { BASELINE_ROLE_KEY, roleAssignable } from "../rbac/system-roles";
@@ -28,10 +28,36 @@ const STEP_UP_PERMISSIONS = [
   "logs.manage_storage",
   "escrow.manage",
   "escrow.recover_member",
+  "member.reset_mfa",
+  "member.reset_passkeys",
+  "member.suspend",
+  "member.remove",
 ];
+
+/** For actions on a vault that need a recent re-authentication (deleting a vault). */
+export function assertRecentStepUp(stepUpAt: Date | null | undefined): void {
+  if (!stepUpAt || Date.now() - stepUpAt.getTime() > STEP_UP_WINDOW_SECONDS * 1000) {
+    throw new ForbiddenException({ code: "STEP_UP_REQUIRED", message: "Re-enter your password to continue" });
+  }
+}
+
 export const STEP_UP_WINDOW_SECONDS = 300;
 
 const MAX_FOLDER_DEPTH = 32;
+
+/**
+ * The organization's template library has no owner. Everyone in the organization who holds its key may read it; people
+ * with `org_template.manage` also edit it and seal its key for newcomers. Nothing in it is an item, so no item rights.
+ */
+const ORG_LIBRARY_READ = ["vault.read", "template.read", "sharing.read"];
+const ORG_LIBRARY_MANAGE = [...ORG_LIBRARY_READ, "vault.update", "template.manage", "sharing.create", "sharing.revoke"];
+
+type VaultRow = { id: string; ownerId: string | null; orgId: string | null; kind: "STANDARD" | "LIBRARY" };
+const VAULT_SELECT = { id: true, ownerId: true, orgId: true, kind: true } as const;
+const isOrgLibrary = (v: VaultRow) => v.kind === "LIBRARY" && !v.ownerId;
+const contentOnly = (permission: string) => permission.startsWith("item.") || permission.startsWith("folder.");
+
+export const vaultKind = () => new ConflictException({ code: "VAULT_KIND", message: "Template libraries hold templates only" });
 
 export interface VaultAccess {
   vaultId: string;
@@ -53,20 +79,17 @@ export class AccessService {
     permission: string,
     target: { folderId?: string | null; itemId?: string } = {},
   ): Promise<void> {
-    const vault = await this.prisma.vault.findUnique({
-      where: { id: vaultId },
-      select: { id: true, ownerId: true, orgId: true },
-    });
+    const vault = await this.prisma.vault.findUnique({ where: { id: vaultId }, select: VAULT_SELECT });
     if (!vault) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
     const chain: Scope[] = [];
     if (target.itemId) chain.push({ type: "item", id: target.itemId });
     chain.push(...(await this.folderChain(vaultId, target.folderId ?? null)));
     const isMember =
-      vault.ownerId === userId ||
-      (await this.prisma.keyEnvelope.count({ where: { vaultId, userId } })) > 0 ||
+      (await this.isVaultMember(userId, vault)) ||
       // Someone a folder or item was shared with reaches that folder or item, and what is inside it.
       (chain.length > 0 && (await this.prisma.scopeEnvelope.count({ where: { userId, scopeKey: { vaultId, scopeId: { in: chain.map((c) => c.id) } } } })) > 0);
     if (!isMember) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
+    if (vault.kind === "LIBRARY" && contentOnly(permission)) throw vaultKind();
     chain.push({ type: "vault", id: vault.id });
     if (vault.orgId) chain.push({ type: "organization", id: vault.orgId });
 
@@ -79,9 +102,7 @@ export class AccessService {
       validFrom: g.validFrom,
       expiresAt: g.expiresAt,
     }));
-    if (vault.ownerId === userId && OWNER_PERMISSIONS.includes(permission)) {
-      grants.push({ permission, effect: "ALLOW", scope: { type: "vault", id: vault.id } });
-    }
+    grants.push(...(await this.implicitGrants(userId, vault, [permission])));
 
     const decision = evaluate({ permission, chain, grants });
     if (decision.decision !== "ALLOWED") {
@@ -123,6 +144,22 @@ export class AccessService {
     }
     if (result.decision !== "ALLOWED") throw new ForbiddenException({ code: "PERMISSION_DENIED", message: "Permission denied" });
     return membership.orgId;
+  }
+
+  /**
+   * Self-service: may this person do this to their own account? The same evaluation as `requireOrg` (roles, grants, an
+   * explicit DENY wins), with an answer that says who decides. The routes that call it act on the session's own user and
+   * take no user id, so "own" needs no further check: there is nobody else they could reach.
+   */
+  async requireSelf(userId: string, permission: string): Promise<void> {
+    try {
+      await this.requireOrg(userId, permission);
+    } catch (e) {
+      if (e instanceof ForbiddenException) {
+        throw new ForbiddenException({ code: "SELF_SERVICE_OFF", message: "Your organization manages this for you. Ask an administrator." });
+      }
+      throw e;
+    }
   }
 
   /**
@@ -170,21 +207,47 @@ export class AccessService {
 
   /** Which of these permissions does the person hold in this vault? Never throws; a stranger holds none. */
   async vaultPermissions(userId: string, vaultId: string, permissions: string[]): Promise<Set<string>> {
-    const vault = await this.prisma.vault.findUnique({ where: { id: vaultId }, select: { id: true, ownerId: true, orgId: true } });
-    const member = !!vault && (vault.ownerId === userId || (await this.prisma.keyEnvelope.count({ where: { vaultId, userId } })) > 0);
-    if (!vault || !member) return new Set();
+    const vault = await this.prisma.vault.findUnique({ where: { id: vaultId }, select: VAULT_SELECT });
+    if (!vault || !(await this.isVaultMember(userId, vault))) return new Set();
     const rows = await this.prisma.grant.findMany({ where: { userId, permission: { in: permissions } } });
+    const implicit = await this.implicitGrants(userId, vault, permissions);
     const chain: Scope[] = [{ type: "vault", id: vault.id }];
     if (vault.orgId) chain.push({ type: "organization", id: vault.orgId });
     const held = new Set<string>();
     for (const permission of new Set(permissions)) {
+      if (vault.kind === "LIBRARY" && contentOnly(permission)) continue;
       const grants: Grant[] = rows
         .filter((g) => g.permission === permission)
         .map((g) => ({ id: g.id, permission: g.permission, effect: g.effect, scope: { type: g.scopeType as Scope["type"], id: g.scopeId }, validFrom: g.validFrom, expiresAt: g.expiresAt }));
-      if (vault.ownerId === userId && OWNER_PERMISSIONS.includes(permission)) grants.push({ permission, effect: "ALLOW", scope: { type: "vault", id: vault.id } });
+      grants.push(...implicit.filter((g) => g.permission === permission));
       if (evaluate({ permission, chain, grants }).decision === "ALLOWED") held.add(permission);
     }
     return held;
+  }
+
+  /**
+   * Holds the vault key: the owner, or anyone with an envelope. For the organization's library the person must also still
+   * be an active member of that organization, so leaving it cuts access at once (the key is replaced afterwards).
+   */
+  private async isVaultMember(userId: string, vault: VaultRow): Promise<boolean> {
+    if (vault.ownerId === userId) return true;
+    if ((await this.prisma.keyEnvelope.count({ where: { vaultId: vault.id, userId } })) === 0) return false;
+    if (!isOrgLibrary(vault)) return true;
+    return (await this.prisma.membership.count({ where: { userId, orgId: vault.orgId!, suspendedAt: null } })) > 0;
+  }
+
+  /** Rights that come with a vault rather than from a grant: the owner's, and those of the organization's library. */
+  private async implicitGrants(userId: string, vault: VaultRow, permissions: string[]): Promise<Grant[]> {
+    const scope: Scope = { type: "vault", id: vault.id };
+    const allow = (list: string[]) => permissions.filter((p) => list.includes(p)).map((permission): Grant => ({ permission, effect: "ALLOW", scope }));
+    if (vault.ownerId === userId) return allow(OWNER_PERMISSIONS);
+    if (!isOrgLibrary(vault)) return [];
+    return allow((await this.holdsOrg(userId, "org_template.manage")) ? ORG_LIBRARY_MANAGE : ORG_LIBRARY_READ);
+  }
+
+  /** Like `requireOrg`, but answers instead of throwing, and ignores the step-up requirement. */
+  async holdsOrg(userId: string, permission: string): Promise<boolean> {
+    return (await this.orgPermissions(userId)).permissions.has(permission);
   }
 
   /** Folder and its ancestors, nearest first. Bounded to stop cycles from looping forever. */
@@ -218,14 +281,11 @@ export class AccessService {
     const chain: Scope[] = [];
     let note: string | undefined;
     if (vaultId) {
-      const vault = await this.prisma.vault.findUnique({ where: { id: vaultId }, select: { id: true, ownerId: true, orgId: true } });
-      const member = !!vault && (vault.ownerId === userId || (await this.prisma.keyEnvelope.count({ where: { vaultId, userId } })) > 0);
-      if (!vault || !member) return { ...evaluate({ permission, chain: [], grants: [] }), note: "Not a member of this vault: the server answers 404." };
+      const vault = await this.prisma.vault.findUnique({ where: { id: vaultId }, select: VAULT_SELECT });
+      if (!vault || !(await this.isVaultMember(userId, vault))) return { ...evaluate({ permission, chain: [], grants: [] }), note: "Not a member of this vault: the server answers 404." };
       chain.push({ type: "vault", id: vault.id });
       if (vault.orgId) chain.push({ type: "organization", id: vault.orgId });
-      if (vault.ownerId === userId && OWNER_PERMISSIONS.includes(permission)) {
-        grants.push({ permission, effect: "ALLOW", scope: { type: "vault", id: vault.id } });
-      }
+      grants.push(...(await this.implicitGrants(userId, vault, [permission])));
     } else {
       const membership = await this.prisma.membership.findFirst({ where: { userId, suspendedAt: null } });
       if (!membership) return { ...evaluate({ permission, chain: [], grants: [] }), note: "Not an active member of the organization." };

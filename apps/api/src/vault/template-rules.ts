@@ -1,17 +1,10 @@
-import { ConflictException } from "@nestjs/common";
+import { ConflictException, NotFoundException } from "@nestjs/common";
 import type { Prisma } from "@prisma/client";
 import type { PrismaService } from "../common/prisma.service";
 
 type Db = Prisma.TransactionClient | PrismaService;
 
-export const templateMismatch = (message = "That location uses a different template than the item") =>
-  new ConflictException({ code: "TEMPLATE_MISMATCH", message });
-
-export const templateLocked = (what: "vault" | "folder") =>
-  new ConflictException({
-    code: "TEMPLATE_LOCKED",
-    message: `The template of a ${what} can only be changed while the ${what} has no items (items in the recycle bin count until they are erased)`,
-  });
+export const templateMissing = () => new NotFoundException({ code: "TEMPLATE_NOT_FOUND", message: "That template is not in this vault" });
 
 export const templateInUse = () =>
   new ConflictException({ code: "TEMPLATE_IN_USE", message: "Items already use this template, so it can no longer be changed or deleted. Duplicate it to make a new version." });
@@ -19,20 +12,13 @@ export const templateInUse = () =>
 /** Items that still exist: live ones and the ones waiting in the recycle bin. Erased items no longer count. */
 export const existing = (where: Prisma.ItemWhereInput): Prisma.ItemWhereInput => ({ AND: [where, { OR: [{ deletedAt: null }, { binned: true }] }] });
 
-/** The template that applies to items placed in `folderId`: nearest folder up the tree that has one, else the vault's, else none. */
-export async function effectiveTemplate(db: Db, vaultId: string, folderId: string | null | undefined): Promise<string | null> {
-  let current = folderId ?? null;
-  for (let i = 0; current && i < 64; i++) {
-    const f: { parentId: string | null; templateId: string | null } | null = await db.folder.findFirst({
-      where: { id: current, vaultId },
-      select: { parentId: true, templateId: true },
-    });
-    if (!f) break;
-    if (f.templateId) return f.templateId;
-    current = f.parentId;
-  }
-  const v = await db.vault.findUnique({ where: { id: vaultId }, select: { templateId: true } });
-  return v?.templateId ?? null;
+/**
+ * An item may use any live template of its own vault (each item carries the copy it was made with), or none. A folder's
+ * template is only the one offered first for new items, so moving items and folders around is never limited by it.
+ */
+export async function assertVaultTemplate(db: Db, vaultId: string, templateId: string | null | undefined): Promise<void> {
+  if (!templateId) return;
+  if (!(await db.template.findFirst({ where: { id: templateId, vaultId, deletedAt: null }, select: { id: true } }))) throw templateMissing();
 }
 
 /** The folder and every folder below it, deleted or not (binned folders still hold binned items). */

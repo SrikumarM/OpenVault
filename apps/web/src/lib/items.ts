@@ -16,6 +16,8 @@ export interface ItemData {
   /** YYYY-MM-DD */
   expiresAt?: string;
   values?: Record<string, string>;
+  /** "lucide:<Name>" (built in) or "org:<id>" (the organization's library); none shows the first letter. */
+  icon?: string;
 }
 export type LoginData = ItemData;
 /** The classic columns used by CSV and encrypted export. */

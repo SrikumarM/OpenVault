@@ -55,7 +55,7 @@ describe("audit viewer API", () => {
     await prisma.auditEvent.updateMany({ where: { action: "auth.login" }, data: { resource: "=HYPERLINK(1)" } }); // tampering, so the chain breaks too
     const csv = (await request(app.getHttpServer()).get("/api/v1/audit/export").set("Cookie", o.cookie).expect(200)).text;
     expect(csv).toContain(`"'=HYPERLINK(1)"`);
-    expect(csv.split("\r\n")[0]).toBe("seq,at,actor,action,resource,outcome,ip,detail");
+    expect(csv.split("\r\n")[0]).toBe("seq,at,actor,action,resource,resourceLabel,outcome,ip,detail");
     const verify = (await request(app.getHttpServer()).get("/api/v1/audit/verify").set("Cookie", o.cookie).expect(200)).body;
     expect(verify.intact).toBe(false);
     expect(verify.brokenAt).toBeTruthy();

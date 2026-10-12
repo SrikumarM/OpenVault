@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { resolve } from "node:path";
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { deflateSync } from "node:zlib";
+import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 
-const OWNER = { email: "owner@example.com", password: "owner account password 1", passphrase: "owner vault passphrase 1" };
-const BOB = { email: "bob@example.com", password: "bob account password 123", passphrase: "bob vault passphrase 123" };
+// Accounts are made with one password, which also unlocks the data (a separate vault passphrase is optional, in Your account).
+const OWNER = { email: "owner@example.com", password: "owner account password 1", passphrase: "owner account password 1" };
+const BOB = { email: "bob@example.com", password: "bob account password 123", passphrase: "bob account password 123" };
 
 function clearRateLimits() {
   execFileSync("node", [resolve(__dirname, "../../api/scripts/clear-rate-limits.cjs")], { cwd: resolve(__dirname, "../../api") });
@@ -17,19 +19,16 @@ async function expectVault(page: Page) {
   await expect(page).toHaveURL(/\/vault$/);
 }
 
-/** After signing in (or a reload), the vault waits for its passphrase. */
-async function unlockWith(page: Page, passphrase: string) {
-  await field(page, "Vault passphrase").fill(passphrase);
+/** After a reload (or the auto-lock), the vault waits for the account password (or a separate passphrase, if set). */
+async function unlockWith(page: Page, secret: string) {
+  await page.getByLabel(/^(Vault passphrase|Account password)/).fill(secret);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
 }
 
-/** Fills the four fields of a new account (or a recovery). */
-async function chooseSecrets(page: Page, who: { password: string; passphrase: string }, prefix = "") {
-  const label = (l: string) => (prefix ? `${prefix}${l.toLowerCase()}` : l);
-  await field(page, label("Account password")).fill(who.password);
+/** Fills the password of a new account (or a recovery): the password and its confirmation. */
+async function chooseSecrets(page: Page, who: { password: string }, prefix = "") {
+  await field(page, prefix ? `${prefix}account password` : "Account password").fill(who.password);
   await field(page, `Confirm ${prefix.toLowerCase()}account password`).fill(who.password);
-  await field(page, label("Vault passphrase")).fill(who.passphrase);
-  await field(page, `Confirm ${prefix.toLowerCase()}vault passphrase`).fill(who.passphrase);
 }
 
 async function signIn(page: Page, who: { email: string; password: string; passphrase: string }, code?: string) {
@@ -42,26 +41,74 @@ async function signIn(page: Page, who: { email: string; password: string; passph
     await field(page, "Verification code").fill(code);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
   }
-  await unlockWith(page, who.passphrase);
   await expectVault(page);
 }
 
 // A full page load drops the in-memory keys, so move around the app with its own links.
 async function go(page: Page, href: string) {
   if (new URL(page.url()).pathname === href) return;
-  await page.getByRole("navigation", { name: "Main" }).locator(`a[href="${href}"]`).click();
+  const nav = page.getByRole("navigation", { name: "Main" });
+  // Vaults are opened from their cards on the Vaults page; the first of your own is the one these tests work in.
+  if (href === "/vault") {
+    await nav.locator('a[href="/vaults"]').click();
+    await page.getByRole("list", { name: "Your vaults and the vaults shared with you" }).getByRole("button", { name: /^Open / }).first().click();
+  }
+  else if (href === "/account") await page.getByRole("link", { name: "Your account" }).first().click();
+  else {
+    // The menu follows the vault being worked in, so it can change under a click that is already on its way (and the
+    // click lands on something else): click again until the page is the one asked for. Each click gets long enough to
+    // finish, since clicking again cancels a page that is still loading.
+    const where = new RegExp(href + "$");
+    await expect(async () => {
+      if (!where.test(new URL(page.url()).pathname)) await nav.locator(`a[href="${href}"]`).click();
+      await expect(page).toHaveURL(where, { timeout: 15_000 });
+    }).toPass({ timeout: 60_000 });
+  }
   await expect(page).toHaveURL(new RegExp(href + "$"));
 }
 
-/** Confirms the in-app dialog on top (the app no longer uses window.confirm). */
-async function accept(page: Page) {
-  await page.getByRole("dialog").last().locator('button[type="submit"]').click();
+/** The app's own popup on top: a confirmation, a question, or the account password when the server wants it. */
+const appDialog = (page: Page) => page.locator("form[data-app-dialog]").last();
+
+/** Confirms the in-app dialog on top; when it also asks for the account password (due every 5 minutes), gives it. */
+async function accept(page: Page, password = OWNER.password) {
+  const d = appDialog(page);
+  await expect(d).toBeVisible();
+  const pw = d.locator('input[type="password"]');
+  if (await pw.count()) await pw.fill(password);
+  await d.locator('button[type="submit"]').click();
+}
+
+/**
+ * The account password, only if the app asks for it (it does when the last confirmation is over 5 minutes old). With
+ * `done`, waits for whichever comes first: the popup, or the result.
+ */
+async function passwordIfAsked(page: Page, done?: Locator, password = OWNER.password) {
+  const d = appDialog(page);
+  if (done) await expect(d.or(done).first()).toBeVisible();
+  else await d.waitFor({ state: "visible", timeout: 4000 }).catch(() => undefined);
+  if (!(await d.isVisible())) return;
+  const pw = d.locator('input[type="password"]');
+  if (await pw.count()) await pw.fill(password);
+  await d.locator('button[type="submit"]').click();
+  if (done) await expect(done).toBeVisible();
 }
 
 /** Answers the in-app prompt on top (it replaced window.prompt). */
+/** Add user has three steps (details, permissions, review); this goes from the first to the last. */
+async function toReview(dialog: Locator) {
+  await dialog.getByRole("button", { name: "Next" }).click();
+  await expect(dialog.getByRole("heading", { name: /^What .+ can do$/ })).toBeVisible();
+  await dialog.getByRole("button", { name: "Next" }).click();
+  await expect(dialog.getByRole("heading", { name: "Review and create" })).toBeVisible();
+}
+
 async function answer(page: Page, text: string) {
-  const d = page.getByRole("dialog").last();
-  await d.getByRole("textbox").or(d.locator("input")).first().fill(text);
+  const d = appDialog(page);
+  await expect(d).toBeVisible();
+  // a confirmation while the password still counts has no field: then there is nothing to type
+  const input = d.locator("input");
+  if (await input.count()) await input.first().fill(text);
   await d.locator('button[type="submit"]').click();
 }
 
@@ -115,6 +162,14 @@ async function newPage(browser: Browser) {
 
 test.describe.configure({ mode: "serial" });
 
+// The dev server compiles a page the first time it is asked for, which can take a minute on a busy machine. Asking for
+// every page once up front keeps that out of the tests (a click that waits on a compile looks like a broken link).
+const ROUTES = ["/login", "/setup", "/register", "/recover", "/dashboard", "/vault", "/vaults", "/templates", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/audit", "/access/users", "/access/roles", "/settings", "/account"];
+test.beforeAll(async ({}, info) => {
+  test.setTimeout(600_000);
+  for (const route of ROUTES) await fetch(new URL(route, info.project.use.baseURL), { redirect: "manual" });
+});
+
 let recoveryKey = "";
 let inviteUrl = "";
 
@@ -133,13 +188,20 @@ test("first-run setup creates the owner and shows the Recovery Key once", async 
   await page.getByLabel("I have stored it somewhere safe").check();
   await page.getByRole("button", { name: "Continue" }).click();
   await expectVault(page);
+
+  // no vault is made for you: the first one is a choice
+  await expect(page.getByRole("heading", { name: "Create your first vault" })).toBeVisible();
+  await page.getByRole("button", { name: "Create a vault" }).click();
+  const first = page.getByRole("dialog", { name: "New vault" });
+  await first.getByLabel(/^Name/).fill("Personal");
+  await first.getByRole("button", { name: "Create vault" }).click();
   await expect(page.getByRole("heading", { name: "Personal" })).toBeVisible();
 
   // setup cannot be run a second time
   await page.goto("/setup");
   await field(page, "Organization name").fill("Evil");
   await field(page, "Email").fill("evil@example.com");
-  await chooseSecrets(page, { password: "another long password 1", passphrase: "another long passphrase 1" });
+  await chooseSecrets(page, { password: "another long password 1" });
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
 });
@@ -223,13 +285,12 @@ test("history keeps earlier versions and the recycle bin brings a deleted login 
   await allItems(page);
 });
 
-test("a template gives a folder its own fields, locks once items use it, and folders go to the bin as a batch", async ({ page }) => {
+test("templates live outside vaults: a folder offers one first, items keep their fields, and folders go to the bin as a batch", async ({ page }) => {
   await signIn(page, OWNER);
 
-  // design a template from a blank start
-  await page.getByRole("button", { name: "Templates", exact: true }).click();
-  await page.getByRole("button", { name: "New template" }).click();
-  await page.getByRole("button", { name: "Blank template" }).click();
+  // design a template in your own library, from a blank start
+  await go(page, "/templates");
+  await page.getByRole("button", { name: "New template in My templates" }).click();
   await page.getByLabel("Template name").fill("Server login");
   await page.getByLabel("Label of field 1").fill("Host");
   await page.getByRole("button", { name: "Add field" }).click();
@@ -239,21 +300,29 @@ test("a template gives a folder its own fields, locks once items use it, and fol
   await page.getByLabel("Label of field 3").fill("Environment");
   await page.getByLabel("Type of field 3").selectOption("select");
   await page.getByLabel("Choices of field 3").fill("prod\nstaging");
-  await page.getByRole("button", { name: "Save template" }).click();
-  await expect(page.getByText('Saved the template "Server login".')).toBeVisible();
-  await expect(page.getByText("unused", { exact: true })).toBeVisible();
+  // the preview is the real form
+  await page.getByRole("tab", { name: "Preview" }).click();
+  await expect(page.getByRole("region", { name: "Template editor" }).getByLabel("Environment")).toBeVisible();
+  await page.getByRole("tab", { name: "Fields" }).click();
+  await page.getByRole("button", { name: "Create template" }).click();
+  await expect(page.getByText('Saved "Server login".')).toBeVisible();
 
-  // a folder that uses it
-  await backToItems(page);
+  // a folder that offers it first
+  await go(page, "/vault");
   await page.getByRole("button", { name: "New folder", exact: true }).click();
   await page.getByLabel("New folder name").fill("Servers");
   await page.getByLabel("New folder name").press("Enter");
   await page.getByRole("button", { name: "Servers", exact: true }).click();
-  await page.getByLabel("Template of folder Servers").selectOption({ label: "Server login" });
-  await expect(page.getByTitle("Template: Server login")).toBeVisible(); // the assignment has been saved and reloaded
+  await page.getByRole("button", { name: "Servers", exact: true }).hover();
+  await page.getByRole("button", { name: "Actions for folder Servers" }).click();
+  await page.getByRole("menuitem", { name: /^Template for new items/ }).click();
+  const folderTpl = page.getByRole("dialog", { name: 'Template for new items in "Servers"' });
+  await folderTpl.getByLabel("Template").selectOption({ label: "Server login: host, root password, environment" });
+  await folderTpl.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByTitle("New items here start as: Server login")).toBeVisible(); // saved and reloaded
 
   // new items there show the template's fields instead of the classic login form
-  await page.getByRole("button", { name: "New login" }).click();
+  await page.getByRole("button", { name: "New Server login" }).click();
   await expect(page.getByRole("heading", { name: "New Server login" })).toBeVisible();
   await expect(page.getByLabel("Username")).toHaveCount(0);
   await field(page, "Title").fill("Prod DB");
@@ -275,19 +344,49 @@ test("a template gives a folder its own fields, locks once items use it, and fol
   await expect(row.getByText("db", { exact: true })).toBeVisible();
   await expect(row.getByRole("button", { name: /Remove Prod DB from favorites/ })).toBeVisible();
 
-  // the template and the folder's choice are now frozen
-  await page.getByLabel("Template of folder Servers").selectOption({ label: "No template (classic login)" });
-  await expect(page.getByRole("navigation", { name: "Browse items" }).getByRole("alert")).toContainText("can only be changed while");
-  await page.getByRole("button", { name: "Templates", exact: true }).click();
-  await expect(page.getByText("used by 1 item")).toBeVisible();
-  await page.getByRole("button", { name: "View" }).click();
-  await expect(page.getByText(/can no longer be changed/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Save template" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Delete" })).toBeDisabled();
-  await backToItems(page);
+  // the library template stays editable; the next new item gets the new field, the existing one keeps its own
+  await go(page, "/templates");
+  await page.getByRole("button", { name: /^Server login/ }).click();
+  await page.getByRole("button", { name: "Add field" }).click();
+  await page.getByLabel("Label of field 4").fill("Port");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText('Saved "Server login".')).toBeVisible();
+  await go(page, "/vault");
+  await page.getByRole("button", { name: "Servers", exact: true }).click();
+  await page.getByRole("button", { name: "New Server login" }).click();
+  await expect(field(page, "Port")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  await expect(field(page, "Port")).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  // the "New" menu offers every template, wherever you are
+  await allItems(page);
+  await page.getByRole("button", { name: "New item from a template" }).click();
+  await expect(page.getByRole("menuitem", { name: /^Server login/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /^Database/ })).toBeVisible(); // built-in, nothing to create first
+  await page.keyboard.press("Escape");
+
+  // the vault itself can offer a template first; the item form can still switch to another
+  await page.getByRole("button", { name: "Vault actions for Personal" }).click();
+  await page.getByRole("menuitem", { name: /^Template for new items/ }).click();
+  const vaultTpl = page.getByRole("dialog", { name: "Template for new items" });
+  await vaultTpl.getByLabel("Template").selectOption({ label: "Server: hostname, ip address, operating system" });
+  await vaultTpl.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "New Server", exact: true }).click();
+  await expect(field(page, "Hostname")).toBeVisible();
+  await page.getByLabel("Template", { exact: true }).selectOption({ label: "Database: database type, host, port" });
+  await expect(field(page, "Port")).toBeVisible();
+  await expect(field(page, "Hostname")).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Vault actions for Personal" }).click();
+  await page.getByRole("menuitem", { name: /^Template for new items/ }).click();
+  await vaultTpl.getByLabel("Template").selectOption({ label: "Login: username, password, website" });
+  await vaultTpl.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("button", { name: "New login", exact: true })).toBeVisible();
 
   // duplicate keeps the template
+  await page.getByRole("button", { name: "Servers", exact: true }).click();
   await rowAction(page, "Prod DB", "Duplicate");
   await expect(page.getByText("Prod DB (copy)")).toBeVisible();
 
@@ -304,7 +403,7 @@ test("a template gives a folder its own fields, locks once items use it, and fol
   await expect(page.getByText(/Restored the folder "Servers"/)).toBeVisible();
   await expect(page.getByText("The recycle bin is empty", { exact: true })).toBeVisible();
 
-  // clean up: erase everything, after which the template is free to delete
+  // clean up: erase everything, then delete the template (items made from it would have kept their fields)
   await allItems(page);
   await page.getByRole("button", { name: "Servers", exact: true }).hover();
   await page.getByRole("button", { name: "Actions for folder Servers" }).click();
@@ -315,13 +414,13 @@ test("a template gives a folder its own fields, locks once items use it, and fol
   await page.getByRole("button", { name: "Empty bin" }).click();
   await accept(page);
   await expect(page.getByText("The recycle bin is empty", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Templates", exact: true }).click();
-  await expect(page.getByText("unused", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Delete" }).click();
+  await go(page, "/templates");
+  await page.getByRole("button", { name: /^Server login/ }).click();
+  await page.getByRole("button", { name: "More actions for Server login" }).click();
+  await page.getByRole("menuitem", { name: "Delete template" }).click();
   await accept(page);
   await expect(page.getByText('Deleted "Server login".')).toBeVisible();
-  await backToItems(page);
-  await allItems(page);
+  await go(page, "/vault");
 });
 
 test("the vault locks itself after a quiet period, with a warning first", async ({ page }) => {
@@ -329,7 +428,7 @@ test("the vault locks itself after a quiet period, with a warning first", async 
 
   // the setting lives on this device
   await go(page, "/settings");
-  await settingsTab(page, "Sessions and auto-lock");
+  await settingsTab(page, "Preferences");
   const auto = page.locator("section").filter({ has: page.getByRole("heading", { name: "Auto-lock" }) });
   await auto.getByLabel("Lock the vault after").selectOption("15");
   expect(await page.evaluate(() => JSON.parse(window.localStorage.getItem("pm.autolock") ?? "{}").minutes)).toBe(15);
@@ -353,26 +452,29 @@ test("the vault locks itself after a quiet period, with a warning first", async 
 
 test("you can see where you are signed in, end other sessions, and an organization can cap the auto-lock", async ({ page, browser }) => {
   await signIn(page, OWNER);
-  await go(page, "/settings");
-  await settingsTab(page, "Sessions and auto-lock");
-  const card = page.locator("section").filter({ has: page.getByRole("heading", { name: "Devices and sessions" }) });
+  await go(page, "/account");
+  const row = page.getByRole("listitem").filter({ has: page.getByText("Devices and sessions", { exact: true }) });
+  const list = page.getByRole("list", { name: "Your sessions" });
+  const endOthers = async () => {
+    await row.getByRole("button", { name: "End all others" }).click();
+    await answer(page, OWNER.password);
+  };
 
   // earlier tests left sessions open: start from a clean slate by ending them all
-  await card.getByLabel(/^Confirm with account password to end other sessions/).fill(OWNER.password);
-  await card.getByRole("button", { name: "End all other sessions" }).click();
-  await expect(card.getByText(/^Ended \d+ other sessions?\.$/)).toBeVisible();
-  await expect(card.getByRole("listitem")).toHaveCount(1);
+  await endOthers();
+  await expect(page.getByText(/Ended \d+ other sessions?\./)).toBeVisible();
+  await expect(list.getByRole("listitem")).toHaveCount(1);
 
   const second = await newPage(browser);
   await signIn(second, OWNER);
   await go(page, "/vault");
-  await go(page, "/settings");
-  await expect(card.getByRole("listitem")).toHaveCount(2);
-  await expect(card.getByText("this device")).toBeVisible();
+  await go(page, "/account");
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await expect(list.getByText("this device")).toBeVisible();
 
-  await card.getByRole("button", { name: "End session" }).click();
-  await expect(card.getByText(/Ended the session on/)).toBeVisible();
-  await expect(card.getByRole("listitem")).toHaveCount(1);
+  await list.getByRole("button", { name: /^End the session on/ }).click();
+  await expect(page.getByText(/Ended the session on/)).toBeVisible();
+  await expect(list.getByRole("listitem")).toHaveCount(1);
   await second.reload(); // the other browser finds out the next time it talks to the server
   await expect(second).toHaveURL(/\/login$/);
   await expect(second.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
@@ -381,41 +483,101 @@ test("you can see where you are signed in, end other sessions, and an organizati
   const third = await newPage(browser);
   await signIn(third, OWNER);
   await go(page, "/vault");
-  await go(page, "/settings");
-  await card.getByLabel(/^Confirm with account password to end other sessions/).fill(OWNER.password);
-  await card.getByRole("button", { name: "End all other sessions" }).click();
-  await expect(card.getByText("Ended 1 other session.")).toBeVisible();
+  await go(page, "/account");
+  await endOthers();
+  await expect(page.getByText("Ended 1 other session.")).toBeVisible();
   await third.reload();
   await expect(third).toHaveURL(/\/login$/);
 
+  await go(page, "/settings");
   // an organization limit narrows what people can choose, and can be lifted again
   const auto = page.locator("section").filter({ has: page.getByRole("heading", { name: "Auto-lock" }) });
   await expect(auto.getByRole("option", { name: "Never without activity" })).toHaveCount(1);
   await auto.getByLabel("Longest auto-lock anyone may choose").selectOption("5");
-  await auto.getByLabel(/^Confirm with account password \(auto-lock limit\)/).fill(OWNER.password);
   await auto.getByRole("button", { name: "Save limit" }).click();
-  await expect(auto.getByText(/Nobody can choose a longer auto-lock than 5 minutes/)).toBeVisible();
+  await passwordIfAsked(page, auto.getByText(/Nobody can choose a longer auto-lock than 5 minutes/));
   await expect(auto.getByRole("option", { name: "Never without activity" })).toHaveCount(0);
   await expect(auto.getByRole("option", { name: "1 hour without activity" })).toHaveCount(0);
   await auto.getByLabel("Longest auto-lock anyone may choose").selectOption("0");
-  await auto.getByLabel(/^Confirm with account password \(auto-lock limit\)/).fill(OWNER.password);
   await auto.getByRole("button", { name: "Save limit" }).click();
-  await expect(auto.getByText("The organization no longer limits the auto-lock.")).toBeVisible();
+  await passwordIfAsked(page, auto.getByText("The organization no longer limits the auto-lock."));
   await expect(auto.getByRole("option", { name: "Never without activity" })).toHaveCount(1);
 });
 
-test("everyone has exactly one vault, which can be renamed", async ({ page }) => {
+test("several vaults: create one, move an item into another, rename, and delete it", async ({ page }) => {
   await signIn(page, OWNER);
-  await expect(page.getByRole("button", { name: "New vault" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Vault settings", exact: true }).click();
-  await expect(page.getByRole("button", { name: /Delete vault/ })).toHaveCount(0);
+  const cards = page.getByRole("list", { name: "Your vaults and the vaults shared with you" });
+
+  // the back button leads to the vault cards; a second vault, with its own colour
+  await page.getByRole("link", { name: "Back to all vaults" }).click();
+  await expect(page).toHaveURL(/\/vaults$/);
+  await page.getByRole("button", { name: "New vault", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New vault" });
+  await dialog.getByLabel(/^Name/).fill("Infrastructure");
+  await dialog.getByTitle("Plum").click();
+  await dialog.getByRole("button", { name: "Create vault" }).click();
+  await expect(page.getByRole("heading", { name: "Infrastructure", exact: true })).toBeVisible();
+
+  // an item made here moves to Personal with its history; only its keys are wrapped again
+  await page.getByRole("button", { name: "New login" }).click();
+  await field(page, "Title").fill("Core switch");
+  await field(page, "Password").fill("SWITCH-SECRET-1");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Edit" }).click();
+  await field(page, "Password").fill("SWITCH-SECRET-2");
+  await page.getByRole("button", { name: "Save" }).click();
+  await rowAction(page, "Core switch", "Move to another vault…");
+  const move = page.getByRole("dialog", { name: 'Move "Core switch" to another vault' });
+  await move.getByRole("radio", { name: /Personal/ }).check({ force: true });
+  await expect(move.getByText(/its 1 earlier version/)).toBeVisible();
+  await move.getByRole("button", { name: "Move item" }).click();
+  await expect(page.getByText('Moved "Core switch" to Personal.')).toBeVisible();
+  await expect(page.getByText("Core switch")).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Back to all vaults" }).click();
+  await cards.getByRole("button", { name: "Open Personal" }).click();
+  await expect(page.getByRole("heading", { name: "Personal", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Show" }).last().click();
+  await expect(page.getByText("SWITCH-SECRET-2")).toBeVisible();
+  await rowAction(page, "Core switch", "Move to recycle bin");
+  await accept(page);
+  await openBin(page);
+  await page.getByRole("button", { name: "Delete permanently" }).click();
+  await accept(page);
+  await allItems(page);
+
+  // renaming keeps the colour; the vaults page lists both
+  await page.getByRole("button", { name: "Vault actions for Personal" }).click();
+  await page.getByRole("menuitem", { name: "Vault settings" }).click();
   await field(page, "Vault name").fill("My logins");
   await page.getByRole("button", { name: "Rename" }).click();
   await expect(page.getByText('The vault is now called "My logins".')).toBeVisible();
-  await expect(page.getByRole("heading", { name: "My logins", exact: true })).toBeVisible();
   await field(page, "Vault name").fill("Personal");
   await page.getByRole("button", { name: "Rename" }).click();
   await expect(page.getByRole("heading", { name: "Personal", exact: true })).toBeVisible();
+  await backToItems(page);
+  await page.getByRole("link", { name: "Vaults", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Your vaults and the vaults shared with you" })).toContainText("Infrastructure");
+  await expect(page.getByRole("list", { name: "Your vaults and the vaults shared with you" })).toContainText("Personal");
+
+  // deleting asks for the name, and the account password when it is due
+  await page.getByRole("button", { name: "Actions for Infrastructure" }).click();
+  await page.getByRole("menuitem", { name: "Delete vault" }).click();
+  const del = page.getByRole("dialog", { name: 'Delete "Infrastructure"?' });
+  await expect(del.getByRole("button", { name: "Delete vault" })).toBeDisabled();
+  await del.getByLabel(/^Type the vault name/).fill("Infrastructure");
+  await del.getByRole("button", { name: "Delete vault" }).click();
+  await passwordIfAsked(page);
+  await expect(del).toHaveCount(0);
+  await expect(page.getByRole("list", { name: "Your vaults and the vaults shared with you" })).not.toContainText("Infrastructure");
+  await expect(cards.getByRole("button", { name: /^Open / })).toHaveCount(1);
+
+  // the last one cannot go
+  await page.getByRole("button", { name: "Actions for Personal" }).click();
+  await expect(page.getByRole("menuitem", { name: /Delete vault/ })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await cards.getByRole("button", { name: "Open Personal" }).click();
+  await expectVault(page);
 });
 
 test("the password is never stored in readable form on the server", async ({ page, request }) => {
@@ -439,7 +601,7 @@ test("a forgotten account password is reset with the Recovery Key", async ({ pag
   await page.goto("/recover");
   await field(page, "Email").fill(OWNER.email);
   await field(page, "Recovery Key").fill("A".repeat(43));
-  await chooseSecrets(page, { password: "brand new password 99", passphrase: "brand new passphrase 99" }, "New ");
+  await chooseSecrets(page, { password: "brand new password 99" }, "New ");
   await page.getByRole("button", { name: "Reset password" }).click();
   await expect(page.getByRole("alert")).toBeVisible(); // wrong key is refused
 
@@ -448,7 +610,7 @@ test("a forgotten account password is reset with the Recovery Key", async ({ pag
   await expect(page.getByText("Password reset")).toBeVisible();
 
   OWNER.password = "brand new password 99";
-  OWNER.passphrase = "brand new passphrase 99";
+  OWNER.passphrase = "brand new password 99";
   await signIn(page, OWNER);
   await page.getByLabel("Search").fill("Leak");
   await expect(page.getByText("Leak check")).toBeVisible(); // data survived
@@ -456,12 +618,14 @@ test("a forgotten account password is reset with the Recovery Key", async ({ pag
 
 test("owner invites Bob, shares the vault read-only, then removes him", async ({ page, browser }) => {
   await signIn(page, OWNER);
-  await go(page, "/settings");
-  await settingsTab(page, "Organization");
-  await page.getByLabel("Email", { exact: true }).fill(BOB.email);
-  await page.getByRole("button", { name: "Create link" }).click();
-  const notice = await page.getByRole("status").innerText();
-  inviteUrl = notice.match(/https?:\/\/\S+\/register\?token=\S+/)![0].replace(/^https?:\/\/[^/]+/, "");
+  await go(page, "/access/users");
+  await page.getByRole("button", { name: "Add user" }).click();
+  const add = page.getByRole("dialog", { name: "Add user" });
+  await add.getByLabel(/^Email/).fill(BOB.email);
+  await toReview(add);
+  await add.getByRole("button", { name: "Create invitation" }).click();
+  const link = await page.locator("code").filter({ hasText: /\/register\?token=/ }).innerText();
+  inviteUrl = link.match(/https?:\/\/\S+\/register\?token=\S+/)![0].replace(/^https?:\/\/[^/]+/, "");
 
   const bob = await newPage(browser);
   await bob.goto(inviteUrl);
@@ -469,7 +633,8 @@ test("owner invites Bob, shares the vault read-only, then removes him", async ({
   await chooseSecrets(bob, BOB);
   await bob.getByRole("button", { name: "Register" }).click();
   await expect(bob.getByText("Save your Recovery Key")).toBeVisible();
-  await bob.getByRole("button", { name: "I have saved it" }).click();
+  await bob.getByLabel("I have stored it somewhere safe").check();
+  await bob.getByRole("button", { name: "Continue" }).click();
   await expectVault(bob);
 
   // the owner shares after checking the fingerprint
@@ -489,7 +654,8 @@ test("owner invites Bob, shares the vault read-only, then removes him", async ({
   await bob.getByRole("button", { name: /^Notifications/ }).click();
   await expect(bob.getByRole("dialog", { name: "Notifications" }).getByText("A vault was shared with you")).toBeVisible();
   await bob.getByRole("button", { name: /^Notifications/ }).click();
-  await bob.getByRole("group", { name: "Vaults" }).getByRole("button", { name: /owner@example\.com/ }).click();
+  await bob.getByRole("navigation", { name: "Main" }).locator('a[href="/vaults"]').click();
+  await bob.getByRole("list", { name: "Your vaults and the vaults shared with you" }).getByRole("button", { name: "Open Personal" }).click();
   await expect(bob.getByText("Leak check")).toBeVisible();
   // read-only: he may look and reveal, but the screen offers nothing that changes or manages (the server refuses it too)
   const leak = bob.getByRole("listitem").filter({ hasText: "Leak check" });
@@ -497,7 +663,6 @@ test("owner invites Bob, shares the vault read-only, then removes him", async ({
   await expect(leak.getByRole("button", { name: "Copy" })).toBeVisible();
   for (const name of ["Edit", "Delete", "Duplicate"]) await expect(leak.getByRole("button", { name })).toHaveCount(0);
   await expect(bob.getByRole("button", { name: "New login" })).toHaveCount(0);
-  await expect(bob.getByRole("button", { name: "Templates", exact: true })).toHaveCount(0);
   await expect(bob.getByRole("button", { name: /^Recycle bin/ })).toHaveCount(0);
   await expect(bob.getByRole("button", { name: "Share", exact: true })).toHaveCount(0);
 
@@ -534,13 +699,19 @@ test("an administrator gives Bob a role and his menu changes without signing in 
   await go(page, "/access/roles");
   await expect(page.getByRole("heading", { name: "Roles", exact: true })).toBeVisible();
   await expect(page.getByText("built in", { exact: true })).toHaveCount(3); // Admin, Auditor and Member
-  await page.getByLabel(/^Confirm with account password/).fill(OWNER.password);
+  await expect(page.getByLabel(/^Confirm with account password/)).toHaveCount(0); // asked in a popup, only when needed
   await page.getByRole("button", { name: "New role" }).click();
   await page.getByLabel("Role name").fill("Log reader");
   for (const key of ["logs.menu.view", "logs.read", "audit.read"]) await page.getByRole("checkbox", { name: new RegExp("^" + key.replaceAll(".", "\\.") + " ") }).check();
   await expect(page.getByText("3 selected.")).toBeVisible();
   await page.getByRole("button", { name: "Save role" }).click();
-  await expect(page.getByText('Created the role "Log reader".')).toBeVisible();
+  // the first change asks for the password: a wrong one keeps the popup open with the reason
+  const pw = appDialog(page);
+  await expect(pw).toBeVisible();
+  await pw.locator('input[type="password"]').fill("not my password at all");
+  await pw.locator('button[type="submit"]').click();
+  await expect(pw.getByRole("alert")).toHaveText("That is not your account password.");
+  await passwordIfAsked(page, page.getByText('Created the role "Log reader".'));
 
   // a role cannot carry access to vault contents: those permissions are not even offered
   await page.getByRole("button", { name: "Edit Log reader" }).click();
@@ -551,11 +722,39 @@ test("an administrator gives Bob a role and his menu changes without signing in 
   await page.getByRole("button", { name: "Change roles of bob@example.com" }).click();
   await page.getByRole("checkbox", { name: "Log reader" }).check();
   await page.getByRole("button", { name: "Save roles" }).click();
+  // confirmed moments ago: no password this time
   await expect(page.getByText("Updated the roles of bob@example.com.")).toBeVisible();
+  await expect(appDialog(page)).toHaveCount(0);
   await refreshMenu(bob);
   await menu(bob).getByRole("link", { name: "Audit", exact: true }).click();
   await expect(bob.getByRole("heading", { name: "Audit log" })).toBeVisible();
   await expect(menu(bob).getByRole("link", { name: "Roles", exact: true })).toHaveCount(0); // role.read is not in the role
+
+  // Bob's panel in Users explains it, and a rule of his own (a deny) beats the role
+  await go(page, "/access/users");
+  await page.getByRole("region", { name: "Users" }).getByRole("button", { name: `Open ${BOB.email}` }).click();
+  const panel = page.getByRole("dialog", { name: BOB.email });
+  const permissions = panel.getByRole("region", { name: "Permissions" });
+  await permissions.getByLabel("Permission to check").selectOption("audit.read");
+  await permissions.getByRole("button", { name: "Check" }).click();
+  await expect(permissions.getByRole("status")).toContainText("Allowed through the Log reader role.");
+  await permissions.getByRole("button", { name: "Add a rule" }).click();
+  const rule = permissions.getByRole("form", { name: "Add a rule" });
+  await rule.getByLabel("Permission").selectOption("audit.read");
+  await rule.getByLabel("Deny (always wins)").check();
+  await rule.getByRole("button", { name: "Add rule" }).click();
+  await answer(page, OWNER.password);
+  await expect(permissions.getByRole("list", { name: "Extra rules" })).toContainText("audit.read");
+  await permissions.getByRole("button", { name: "Check" }).click();
+  await expect(permissions.getByRole("status")).toContainText("Denied by a rule of their own.");
+  await permissions.getByRole("button", { name: "Remove the rule for audit.read" }).click();
+  await answer(page, OWNER.password);
+  await expect(permissions.getByText("None.")).toBeVisible();
+  await panel.getByRole("button", { name: "Close" }).click();
+  // the old Access page now leads here
+  const old = await page.request.get("/access", { maxRedirects: 0 });
+  expect(old.headers()["location"]).toMatch(/\/access\/users$/);
+  await go(page, "/access/roles");
 
   // delete the role: it disappears from his menu again, and the page he is on sends him somewhere he may go
   await page.getByRole("button", { name: "Delete role Log reader" }).click();
@@ -564,6 +763,126 @@ test("an administrator gives Bob a role and his menu changes without signing in 
   await refreshMenu(bob);
   await expect(menu(bob).getByRole("link", { name: "Audit", exact: true })).toHaveCount(0);
   await expect(bob).toHaveURL(/\/(dashboard|vault)$/);
+});
+
+test("Administration → Users: see people, suspend and reactivate Bob, invite someone", async ({ page, browser }) => {
+  await signIn(page, OWNER);
+  await go(page, "/access/users");
+  const users = page.getByRole("region", { name: "Users" });
+  await expect(users.getByRole("button", { name: `Open ${BOB.email}` })).toBeVisible();
+  await users.getByRole("button", { name: `Open ${BOB.email}` }).click();
+  const panel = page.getByRole("dialog", { name: BOB.email });
+  await expect(panel.getByText("Nobody can reset another person's password")).toBeVisible();
+
+  // suspend: Bob is told why, but only after his password is right
+  await panel.getByRole("button", { name: "Suspend" }).click();
+  await answer(page, OWNER.password);
+  await expect(page.getByText(`${BOB.email} was suspended.`)).toBeVisible();
+  const bob = await newPage(browser);
+  clearRateLimits();
+  await bob.goto("/login");
+  await field(bob, "Email").fill(BOB.email);
+  await field(bob, "Account password").fill(BOB.password);
+  await bob.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(bob.getByText(/^Your account is suspended/)).toBeVisible();
+
+  await page.getByRole("dialog", { name: BOB.email }).getByRole("button", { name: "Reactivate" }).click();
+  await answer(page, OWNER.password);
+  await expect(page.getByText(`${BOB.email} can sign in again.`)).toBeVisible();
+  await signIn(bob, BOB);
+  await page.getByRole("dialog", { name: BOB.email }).getByRole("button", { name: "Close" }).click();
+
+  // add someone by invitation: the link is shown once, and the invitation is listed until used
+  await page.getByRole("button", { name: "Add user" }).click();
+  const add = page.getByRole("dialog", { name: "Add user" });
+  await add.getByLabel(/^Email/).fill("carol@example.com");
+  await toReview(add);
+  await add.getByRole("button", { name: "Create invitation" }).click();
+  await expect(page.getByText(/register\?token=/)).toBeVisible();
+  await expect(page.getByRole("region", { name: "Open invitations" })).toContainText("carol@example.com");
+  await page.getByRole("button", { name: "Cancel the invitation of carol@example.com" }).click();
+  await accept(page);
+  await expect(page.getByRole("region", { name: "Open invitations" })).toHaveCount(0);
+
+  // signing Bob out: his open window finds out at his next click, and is told why instead of nothing
+  await page.getByRole("button", { name: `Actions for ${BOB.email}` }).click();
+  await page.getByRole("menuitem", { name: "Sign out everywhere" }).click();
+  await answer(page, OWNER.password);
+  await expect(page.getByText(`${BOB.email} was signed out everywhere.`)).toBeVisible();
+  await bob.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Shared with me" }).click(); // a page that asks the server
+  await expect(bob.getByText("An administrator signed you out. Sign in again to continue.")).toBeVisible();
+  await expect(bob.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+
+  // creating accounts is off by default: the dialog says so, and an owner turns it on right there
+  await page.getByRole("button", { name: "Add user" }).click();
+  const add2 = page.getByRole("dialog", { name: "Add user" });
+  await expect(add2.getByText("Turned off for your organization.")).toHaveCount(2); // temporary password and activation link
+  await add2.getByRole("button", { name: "Turn on" }).first().click();
+  await answer(page, OWNER.password);
+  await expect(add2.getByText("Turned off for your organization.")).toHaveCount(0);
+  await add2.getByLabel(/^Email/).fill("dave@example.com");
+  await add2.getByRole("radio", { name: /Send an activation link/ }).check();
+  await toReview(add2);
+  await add2.getByRole("button", { name: "Create user and link" }).click();
+  await expect(page.getByText(/Send this activation link to/)).toBeVisible();
+  // someone who never joined can be removed straight away
+  await page.getByRole("region", { name: "Users" }).getByRole("button", { name: "Open dave@example.com" }).click();
+  const dave = page.getByRole("dialog", { name: "dave@example.com" });
+  await expect(dave.getByText("They have not set their password yet")).toBeVisible();
+  await dave.getByRole("button", { name: "Remove user" }).click();
+  await answer(page, "dave@example.com");
+  await answer(page, OWNER.password);
+  await expect(page.getByText("dave@example.com was removed.")).toBeVisible();
+
+  // or set a temporary password, the way cloud consoles create users: it is shown once, and Erin must choose her own
+  await page.getByRole("button", { name: "Add user" }).click();
+  const add3 = page.getByRole("dialog", { name: "Add user" });
+  await add3.getByLabel(/^Email/).fill("erin@example.com");
+  await expect(add3.getByRole("radio", { name: /Set a temporary password/ })).toBeChecked();
+  await expect(add3.getByRole("checkbox", { name: /User must create a new password at next sign-in/ })).toBeChecked();
+  // step 2: roles on top of Member, which everyone has
+  await add3.getByRole("button", { name: "Next" }).click();
+  await expect(add3.getByRole("heading", { name: "What erin@example.com can do" })).toBeVisible();
+  await expect(add3.getByRole("checkbox", { name: "Member" })).toBeDisabled();
+  await add3.getByRole("checkbox", { name: /^Auditor/ }).check();
+  // step 3: review; giving a role needs your password
+  await add3.getByRole("button", { name: "Next" }).click();
+  await expect(add3.getByRole("list", { name: "Review" }).or(add3.getByLabel("Review"))).toContainText("Member, Auditor");
+  await add3.getByRole("button", { name: "Create user" }).click();
+  const created = page.getByRole("dialog", { name: "User created" });
+  await passwordIfAsked(page, created);
+  await expect(created.getByLabel("Sign-in details")).toContainText("Member, Auditor");
+  await expect(created.getByLabel("Temporary password", { exact: true })).toHaveText("•".repeat(16));
+  await created.getByRole("button", { name: "Show password" }).click();
+  const temporary = (await created.getByLabel("Temporary password", { exact: true }).innerText()).trim();
+  expect(temporary).toHaveLength(16);
+  await expect(created.getByText("They choose a new password")).toBeVisible();
+  await created.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("region", { name: "Users" }).getByRole("button", { name: "Open erin@example.com" }).click();
+  await expect(page.getByRole("dialog", { name: "erin@example.com" }).getByText(/temporary password works until/)).toBeVisible();
+  await expect(page.getByRole("region", { name: "Users" }).getByRole("row", { name: /erin@example\.com/ })).toContainText("Auditor");
+  await page.getByRole("dialog", { name: "erin@example.com" }).getByRole("button", { name: "Close" }).click();
+
+  const erin = await newPage(browser);
+  await erin.goto("/login");
+  await field(erin, "Email").fill("erin@example.com");
+  await field(erin, "Account password").fill(temporary);
+  await erin.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(erin.getByRole("heading", { name: "Choose your own password" })).toBeVisible();
+  // the rules tick off while typing, and the temporary password itself is refused
+  await field(erin, "New account password").fill(temporary);
+  await field(erin, "Confirm new account password").fill(temporary);
+  await erin.getByRole("button", { name: "Set password and continue" }).click();
+  await expect(erin.getByText("Choose a password different from the temporary one.")).toBeVisible();
+  await field(erin, "New account password").fill("short");
+  await expect(erin.getByRole("list", { name: "Password rules" }).getByText(/At least 12 characters/)).toContainText("not met yet");
+  await field(erin, "New account password").fill("erin own password 2026");
+  await field(erin, "Confirm new account password").fill("erin own password 2026");
+  await erin.getByRole("button", { name: "Set password and continue" }).click();
+  await expect(erin.getByText("Save your Recovery Key")).toBeVisible();
+  await erin.getByLabel("I have stored it somewhere safe").check();
+  await erin.getByRole("button", { name: "Continue" }).click();
+  await expectVault(erin); // signed in with her own password; her keys were made in her browser
 });
 
 test("a folder and a single item can be shared with Bob, who sees only those, and access can be taken back", async ({ page, browser }) => {
@@ -682,13 +1001,26 @@ test("a passkey becomes a second factor, is required at sign-in, and can be remo
     options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
   });
 
-  await go(page, "/settings");
-  const form = page.locator("form").filter({ has: page.getByLabel(/^Passkey name/) });
-  await form.getByLabel(/^Passkey name/).fill("Test laptop");
-  await form.getByLabel(/^Confirm with account password/).fill(OWNER.password);
-  await form.getByRole("button", { name: "Add a passkey" }).click();
-  await expect(page.getByText(/Passkey added/)).toBeVisible();
-  await expect(page.getByText("Test laptop")).toBeVisible();
+  // someone else's row offers no registration: only they can, on their own device
+  await go(page, "/access/users");
+  const people = page.getByRole("region", { name: "Users" });
+  await people.getByRole("button", { name: `Open ${BOB.email}` }).click();
+  const theirs = page.getByRole("dialog", { name: BOB.email });
+  await expect(theirs.getByText("Their sign-in")).toBeVisible();
+  await expect(theirs.getByRole("button", { name: "Register a passkey" })).toHaveCount(0);
+  await theirs.getByRole("button", { name: "Close" }).click();
+
+  // your own row is where you register yours
+  await people.getByRole("button", { name: `Open ${OWNER.email}` }).click();
+  const mine = page.getByRole("dialog", { name: OWNER.email });
+  await expect(mine.getByText("Your sign-in")).toBeVisible();
+  await mine.getByRole("button", { name: "Register a passkey" }).click();
+  const reg = page.getByRole("dialog", { name: "Register a passkey" });
+  await reg.getByLabel(/^Passkey name/).fill("Test laptop");
+  await reg.getByRole("button", { name: "Register passkey" }).click();
+  await passwordIfAsked(page, page.getByText(/Registered "Test laptop"/));
+  await expect(mine.getByRole("list", { name: "Your passkeys" }).getByText("Test laptop")).toBeVisible();
+  await mine.getByRole("button", { name: "Close" }).click();
 
   // from now on the password alone is not enough
   await signOut2(page);
@@ -699,14 +1031,13 @@ test("a passkey becomes a second factor, is required at sign-in, and can be remo
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("button", { name: "Use a passkey" })).toBeVisible();
   await page.getByRole("button", { name: "Use a passkey" }).click();
-  await unlockWith(page, OWNER.passphrase);
-  await expectVault(page);
+  await expectVault(page); // one password: signing in also unlocks
 
-  // removing it restores password-only sign-in
-  await go(page, "/settings");
-  await page.getByRole("listitem").filter({ hasText: "Test laptop" }).getByRole("button", { name: "Remove" }).click();
+  // removing it (in Your account) restores password-only sign-in
+  await go(page, "/account");
+  await page.getByRole("button", { name: "Remove passkey Test laptop" }).click();
   await answer(page, OWNER.password);
-  await expect(page.getByText("No passkeys yet.")).toBeVisible();
+  await expect(page.getByText(/^None yet\./)).toBeVisible();
   await go(page, "/vault");
   await page.getByRole("button", { name: /^Notifications/ }).click();
   await expect(page.getByRole("dialog", { name: "Notifications" }).getByText("A passkey was removed")).toBeVisible();
@@ -720,14 +1051,14 @@ test("a passkey with PRF signs in without the account password and unlocks the v
     options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, automaticPresenceSimulation: true },
   });
 
-  await go(page, "/settings");
-  const form = page.locator("form").filter({ has: page.getByLabel(/^Passkey name/) });
-  await form.getByLabel(/^Passkey name/).fill("Sign-in key");
-  await form.getByLabel(/^Confirm with account password/).fill(OWNER.password);
-  await form.getByLabel(/^Let this passkey sign me in/).check();
-  await form.getByRole("button", { name: "Add a passkey" }).click();
-  await expect(page.getByText(/can now sign you in and unlock your vault/)).toBeVisible();
-  await expect(page.getByRole("listitem").filter({ hasText: "Sign-in key" }).getByText("sign-in", { exact: true })).toBeVisible();
+  await go(page, "/account");
+  await page.getByRole("button", { name: "Register a passkey" }).click();
+  const reg = page.getByRole("dialog", { name: "Register a passkey" });
+  await reg.getByLabel(/^Passkey name/).fill("Sign-in key");
+  await reg.getByLabel(/^Also sign in and unlock my vault/).check();
+  await reg.getByRole("button", { name: "Register passkey" }).click();
+  await passwordIfAsked(page, page.getByText(/can sign you in and unlock your vault/));
+  await expect(page.getByRole("list", { name: "Your passkeys" }).getByRole("listitem").filter({ hasText: "Sign-in key" }).getByText("signs in", { exact: true })).toBeVisible();
 
   // no password typed: the passkey proves identity and its PRF output opens the vault
   await signOut2(page);
@@ -739,22 +1070,21 @@ test("a passkey with PRF signs in without the account password and unlocks the v
   await expect(page.getByText("Leak check")).toBeVisible(); // decrypted, so the Account Key really came from the passkey
 
   // removing it takes the shortcut away
-  await go(page, "/settings");
-  await page.getByRole("listitem").filter({ hasText: "Sign-in key" }).getByRole("button", { name: "Remove" }).click();
+  await go(page, "/account");
+  await page.getByRole("button", { name: "Remove passkey Sign-in key" }).click();
   await answer(page, OWNER.password);
-  await expect(page.getByText("No passkeys yet.")).toBeVisible();
+  await expect(page.getByText(/^None yet\./)).toBeVisible();
 });
 
 test("recovery escrow: opt-in, an administrator issues a new Recovery Key, and the member picks their own password", async ({ page, browser }) => {
   await signIn(page, OWNER);
   await go(page, "/settings");
-  await settingsTab(page, "Recovery");
+  await settingsTab(page, "Organization");
   const escrow = page.locator("section").filter({ has: page.getByRole("heading", { name: "Organization recovery escrow" }) });
   await expect(escrow.getByText(/Escrow is off/)).toBeVisible();
-  await escrow.getByLabel("Confirm with account password").fill(OWNER.password);
   await escrow.getByRole("button", { name: "Enable escrow" }).click();
   const shown = escrow.getByRole("alert").filter({ hasText: "Escrow Key (shown once)" });
-  await expect(shown).toBeVisible();
+  await passwordIfAsked(page, shown);
   const escrowKey = (await shown.locator("code").innerText()).trim();
   await shown.getByRole("button", { name: "I stored it" }).click();
   await expect(escrow.getByText(/Escrow is on/)).toBeVisible();
@@ -762,22 +1092,21 @@ test("recovery escrow: opt-in, an administrator issues a new Recovery Key, and t
   // Bob chooses to join; nobody can do it for him
   const bob = await newPage(browser);
   await signIn(bob, BOB);
-  await go(bob, "/settings");
-  await settingsTab(bob, "Recovery");
-  const bobEscrow = bob.locator("section").filter({ has: bob.getByRole("heading", { name: "Organization recovery escrow" }) });
-  await expect(bobEscrow.getByText("You are not enrolled.", { exact: false })).toBeVisible();
-  await bobEscrow.getByRole("button", { name: "Enrol me in escrow" }).click();
-  await expect(bobEscrow.getByText("You are enrolled.", { exact: true }).first()).toBeVisible();
+  await go(bob, "/account");
+  const bobEscrow = bob.getByRole("listitem").filter({ has: bob.getByText("Recovery escrow", { exact: true }) });
+  await expect(bobEscrow.getByText(/^Not joined\./)).toBeVisible();
+  await bobEscrow.getByRole("button", { name: "Join", exact: true }).click();
+  await accept(bob);
+  await expect(bobEscrow.getByText(/^Joined\./)).toBeVisible();
 
   // the owner lists enrolled members, opens Bob's copy with the offline key and issues a Recovery Key
-  await escrow.getByLabel("Confirm with account password", { exact: true }).fill(OWNER.password);
   await escrow.getByRole("button", { name: "Show enrolled members" }).click();
+  await passwordIfAsked(page, escrow.getByLabel("Member"));
   await escrow.getByLabel("Member").selectOption({ label: BOB.email });
   await escrow.getByLabel("Escrow Key", { exact: true }).fill(escrowKey);
-  await escrow.getByLabel("Confirm again with account password").fill(OWNER.password);
   await escrow.getByRole("button", { name: "Issue a new Recovery Key" }).click();
   const issued = escrow.getByRole("alert").filter({ hasText: "New Recovery Key for the member" });
-  await expect(issued).toBeVisible();
+  await passwordIfAsked(page, issued);
   const bobsKey = (await issued.locator("code").innerText()).trim();
   await issued.getByRole("button", { name: "I stored it" }).click();
 
@@ -787,7 +1116,7 @@ test("recovery escrow: opt-in, an administrator issues a new Recovery Key, and t
   await field(fresh, "Email").fill(BOB.email);
   await field(fresh, "Recovery Key").fill(bobsKey);
   BOB.password = "bob recovered password 1";
-  BOB.passphrase = "bob recovered passphrase 1";
+  BOB.passphrase = "bob recovered password 1";
   await chooseSecrets(fresh, BOB, "New ");
   await fresh.getByRole("button", { name: "Reset password" }).click();
   await expect(fresh.getByText("Password reset")).toBeVisible();
@@ -796,8 +1125,8 @@ test("recovery escrow: opt-in, an administrator issues a new Recovery Key, and t
   await expect(fresh.getByRole("dialog", { name: "Notifications" }).getByText("An administrator issued a new Recovery Key for your account")).toBeVisible();
 
   // turning escrow off deletes every copy
-  await escrow.getByLabel("Confirm with account password to disable").fill(OWNER.password);
   await escrow.getByRole("button", { name: "Disable escrow and delete all copies" }).click();
+  await accept(page); // always "are you sure?", with the password when due
   await expect(escrow.getByText("Escrow is off and every enrolled copy was deleted.")).toBeVisible();
 });
 
@@ -833,33 +1162,283 @@ test("import a CSV, export it encrypted, and see both in the audit log", async (
 
   // retention: needs the account password, enforces the minimum, keeps the chain verifiable
   const retention = page.locator("form").filter({ has: page.getByLabel(/^Keep events for/) });
-  await retention.getByLabel(/^Confirm with account password/).fill(OWNER.password);
   await retention.getByRole("button", { name: "Show settings" }).click();
-  await expect(page.getByText(/Keeping everything\./)).toBeVisible();
+  await passwordIfAsked(page, page.getByText(/Keeping everything\./));
   await retention.getByLabel(/^Keep events for/).fill("30");
   await retention.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Events older than 30 days will be removed.")).toBeVisible();
   await retention.getByRole("button", { name: "Purge now" }).click();
+  await accept(page);
   await expect(page.getByText(/old events removed/)).toBeVisible();
   await page.getByRole("button", { name: "Verify integrity" }).click();
   await expect(page.getByText("The audit chain is intact.")).toBeVisible();
 
   await go(page, "/dashboard");
-  await expect(page.getByText(/items checked/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Items changed" })).toBeVisible();
+  await expect(page.getByText("Health score")).toBeVisible();
+  await page.getByRole("tab", { name: "7 days" }).click();
+  await expect(page.getByText(/in the last 7 days/).first()).toBeVisible();
 });
 
-test("two-step verification: enable, sign in with a code, backup code works once", async ({ page }) => {
+async function signOut2(page: Page) {
+  await go(page, "/vault");
+  await signOut(page);
+}
+
+/** CRC-32 of a PNG chunk (browsers refuse to decode a picture whose chunks do not add up). */
+function crc32(buf: Buffer): number {
+  let c = ~0;
+  for (const b of buf) {
+    c ^= b;
+    for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1;
+  }
+  return ~c >>> 0;
+}
+
+/** A tiny real PNG, as a browser canvas would make it (the server reads its header). */
+function png(width = 32, height = 32): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(Buffer.alloc(height * (1 + width * 4)))), chunk("IEND", Buffer.alloc(0))]);
+}
+
+test("the recycle bin stays calm, and asks where to restore when the folder is gone too", async ({ page }) => {
+  await signIn(page, OWNER);
+  await go(page, "/vault");
+  await page.getByRole("button", { name: "New folder", exact: true }).click();
+  await page.getByLabel("New folder name").fill("Old project");
+  await page.getByLabel("New folder name").press("Enter");
+  await page.getByRole("button", { name: "Old project", exact: true }).click();
+  await page.getByRole("button", { name: "New login" }).click();
+  await field(page, "Title").fill("Project key");
+  // Generate lines up with the password field, whatever is written under it
+  const input = await field(page, "Password").boundingBox();
+  const generate = await page.getByRole("button", { name: "Generate" }).first().boundingBox();
+  expect(Math.abs(input!.y - generate!.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(input!.height - generate!.height)).toBeLessThanOrEqual(1);
+  await field(page, "Password").fill("PROJECT-KEY-1");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Project key").first()).toBeVisible();
+
+  // the key first, then its now-empty folder
+  await rowAction(page, "Project key", "Move to recycle bin");
+  await accept(page);
+  await page.getByRole("button", { name: "Old project", exact: true }).hover();
+  await page.getByRole("button", { name: "Actions for folder Old project" }).click();
+  await page.getByRole("menuitem", { name: "Move to recycle bin" }).click();
+  await passwordIfAsked(page);
+  await expect(page.getByRole("button", { name: "Old project", exact: true })).toHaveCount(0);
+
+  // the bin is a place, not a warning: not red when open
+  await openBin(page);
+  const bin = page.getByRole("button", { name: /^Recycle bin/ });
+  await expect(bin).toHaveAttribute("aria-current", "true");
+  await expect(bin).not.toHaveClass(/text-danger/);
+
+  await page.getByRole("listitem").filter({ hasText: "Project key" }).getByRole("button", { name: "Restore" }).click();
+  const to = page.getByRole("dialog", { name: "Restore to…" });
+  await expect(to.getByRole("radio", { name: /restore that folder too/ })).toBeChecked();
+  await expect(to.getByRole("radio", { name: /^Top level of/ })).toBeVisible();
+  await to.getByRole("button", { name: "Restore" }).click();
+  await expect(page.getByText('Restored "Project key" to Old project.')).toBeVisible();
+  await expect(page.getByRole("button", { name: "Old project", exact: true })).toBeVisible();
+});
+
+test("the dashboard shows administrators the organization, and members only their own", async ({ page, browser }) => {
+  await signIn(page, OWNER);
+  await go(page, "/dashboard");
+  await page.getByRole("tab", { name: "Organization" }).click();
+  await expect(page.getByRole("region", { name: "People", exact: true })).toContainText("Online now");
+  await expect(page.getByRole("heading", { name: /Two-step verification/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "People per role" })).toBeVisible();
+  await page.getByRole("tab", { name: "Your vaults" }).click();
+  await expect(page.getByText("Health score")).toBeVisible();
+
+  const bob = await newPage(browser);
+  await signIn(bob, BOB);
+  await go(bob, "/dashboard");
+  await expect(bob.getByText("Health score")).toBeVisible();
+  await expect(bob.getByRole("tab", { name: "Organization" })).toHaveCount(0);
+});
+
+test("the audit log filters, sorts and downloads what it shows", async ({ page }) => {
+  await signIn(page, OWNER);
+  await go(page, "/audit");
+  const filters = page.getByRole("region", { name: "Filters" });
+  const events = page.getByRole("region", { name: "Events" });
+  await filters.getByLabel("Result").selectOption("failure");
+  await expect(page).toHaveURL(/outcome=failure/);
+  await expect(events.getByText("Failure", { exact: true }).first()).toBeVisible();
+  await expect(events.getByText("Success", { exact: true })).toHaveCount(0);
+  expect(await filters.getByRole("link", { name: /Download CSV/ }).getAttribute("href")).toContain("outcome=failure");
+  await filters.getByRole("button", { name: /^Sort:/ }).click();
+  await expect(page).toHaveURL(/order=asc/);
+  await expect(filters.getByRole("button", { name: /^Sort:/ })).toHaveText("Oldest first");
+  await filters.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).toHaveURL(/\/audit$/);
+  await filters.getByLabel("What").selectOption({ label: "People" });
+  await expect(page).toHaveURL(/category=people/);
+  await expect(events.locator("code").filter({ hasNotText: /^member\./ })).toHaveCount(0);
+});
+
+test("organization icons: an admin adds one, a vault uses it, and deleting it falls back to the letter", async ({ page }) => {
   await signIn(page, OWNER);
   await go(page, "/settings");
-  await field(page, "Account password").first().fill(OWNER.password);
-  await page.getByRole("button", { name: "Set up" }).click();
-  const secret = (await page.locator("code").filter({ hasText: /^[A-Z2-7]{20,}$/ }).first().innerText()).trim();
-  await field(page, "Code").fill(totp(secret));
-  await page.getByRole("button", { name: "Turn on" }).click();
-  await expect(page.getByText("Backup codes (shown once)")).toBeVisible();
-  const backup = (await page.locator("li.font-mono, ul.font-mono li").first().innerText()).trim();
+  await settingsTab(page, "Icons");
+  await page.getByLabel("Picture for a new icon").setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: png() });
+  await answer(page, "Acme logo");
+  await expect(page.getByRole("list", { name: "Organization icons" })).toContainText("Acme logo");
+
+  await go(page, "/vaults");
+  const cards = page.getByRole("list", { name: "Your vaults and the vaults shared with you" });
+  await page.getByRole("button", { name: "Actions for Personal" }).click();
+  await page.getByRole("menuitem", { name: "Edit name, colour and icon" }).click();
+  const details = page.getByRole("dialog", { name: "Vault details" });
+  await details.getByRole("button", { name: "Choose an icon" }).click();
+  const picker = page.getByRole("dialog", { name: "Choose an icon" });
+  await picker.getByRole("tab", { name: "Organization" }).click();
+  await picker.getByRole("button", { name: "Acme logo" }).click();
+  await details.getByRole("button", { name: "Save" }).click();
+  await expect(cards.locator('img[src*="/api/v1/icons/"]')).toHaveCount(1);
+
+  await go(page, "/settings");
+  await settingsTab(page, "Icons");
+  await page.getByRole("button", { name: "Delete the icon Acme logo" }).click();
+  await accept(page);
+  await expect(page.getByText('Deleted the icon "Acme logo".')).toBeVisible();
+  await go(page, "/vaults");
+  await expect(cards.locator('img[src*="/api/v1/icons/"]')).toHaveCount(0);
+});
+
+test("the generator can use every character at most once", async ({ page }) => {
+  await signIn(page, OWNER);
+  await go(page, "/generator");
+  for (const name of [/^Uppercase/, /^Lowercase/, /^Symbols/]) await page.getByRole("checkbox", { name }).uncheck();
+  await page.getByRole("checkbox", { name: /^No repeats/ }).check();
+  await expect(page.getByLabel("Length")).toHaveAttribute("max", "10");
+  const secret = (await page.getByRole("status", { name: "Generated secret" }).innerText()).trim();
+  expect(secret).toMatch(/^\d+$/);
+  expect(new Set(secret).size).toBe(secret.length);
+});
+
+test("templates: the generator is its own choice, and templates go out to a file and come back", async ({ page }) => {
+  await signIn(page, OWNER);
+  await go(page, "/templates");
+  await page.getByRole("button", { name: "New template in My templates" }).click();
+  await page.getByLabel("Template name").fill("API token");
+  await page.getByLabel("Label of field 1").fill("Token");
+  await page.getByRole("checkbox", { name: "Hidden by default (field 1)" }).check();
+  const editor = page.getByRole("region", { name: "Template editor" });
+  // hidden, but no generator unless asked for
+  await page.getByRole("tab", { name: "Preview" }).click();
+  await expect(editor.getByRole("button", { name: "Show Token" })).toBeVisible();
+  await expect(editor.getByRole("button", { name: "Generator options for Token" })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Fields" }).click();
+  await page.getByRole("checkbox", { name: "Password generator (field 1)" }).check();
+  await page.getByRole("tab", { name: "Preview" }).click();
+  await expect(editor.getByRole("button", { name: "Generator options for Token" })).toBeVisible();
+  await page.getByRole("tab", { name: "Fields" }).click();
+  await page.getByRole("button", { name: "Create template" }).click();
+  await expect(page.getByText('Saved "API token".')).toBeVisible();
+
+  // out to a file, and back in as a copy
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("dialog", { name: "Export templates" }).getByRole("button", { name: "Download file" }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("my-templates.json");
+  const body = await (await import("node:fs")).promises.readFile((await file.path())!, "utf8");
+  expect(JSON.parse(body).templates.map((t: { name: string }) => t.name)).toContain("API token");
+
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  const imp = page.getByRole("dialog", { name: "Import templates" });
+  await imp.locator('input[type="file"]').setInputFiles({ name: "my-templates.json", mimeType: "application/json", buffer: Buffer.from(body) });
+  await expect(imp.getByRole("list", { name: "Templates in the file" })).toContainText('as "API token (2)"');
+  await imp.getByRole("button", { name: /^Import \d+ templates?$/ }).click();
+  await expect(page.getByText(/Imported \d+ templates? into your templates\./)).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Template libraries" })).toContainText("API token (2)");
+});
+
+test("sharing by rules: what matches is shared, and Sync shares what matches later", async ({ page, browser }) => {
+  await signIn(page, OWNER);
+  await go(page, "/vault");
+  const tagged = async (title: string) => {
+    await page.getByRole("button", { name: /^All items/ }).click();
+    await page.getByRole("button", { name: "New login" }).click();
+    await field(page, "Title").fill(title);
+    await page.getByPlaceholder("Type a tag and press Enter").fill("rule-demo");
+    await page.getByPlaceholder("Type a tag and press Enter").press("Enter");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByText(title).first()).toBeVisible();
+  };
+  await tagged("Rule demo one");
+
+  await go(page, "/sharing/by-me");
+  await page.getByRole("tab", { name: "Shared by rules" }).click();
+  await page.getByRole("button", { name: "New rule" }).click();
+  const editor = page.getByRole("dialog", { name: "New sharing rule" });
+  await editor.getByLabel("Name").fill("Demo for Bob");
+  await editor.getByLabel("Value of condition 1").fill("rule-demo");
+  await expect(editor.getByText("1 item matches now.")).toBeVisible();
+  await editor.getByLabel("Colleague's email").fill(BOB.email);
+  await editor.getByRole("button", { name: "Find", exact: true }).click();
+  await editor.getByRole("button", { name: "It matches, add" }).click();
+  await editor.getByRole("button", { name: "Save and share now" }).click();
+  const sync = page.getByRole("dialog", { name: 'Sync "Demo for Bob"' });
+  await sync.getByRole("button", { name: "Share 1 item" }).click();
+  await expect(page.getByText("Shared 1 item.")).toBeVisible();
+  const rule = page.getByRole("listitem", { name: "Demo for Bob" });
+  await expect(rule).toContainText("1 item shared");
+
+  // a new matching item is shared at the next sync
+  await go(page, "/vault");
+  await tagged("Rule demo two");
+  await go(page, "/sharing/by-me");
+  await page.getByRole("button", { name: "Sync Demo for Bob" }).click();
+  await expect(sync.getByRole("region", { name: "To share" })).toContainText("Rule demo two");
+  await sync.getByRole("button", { name: "Share 1 item" }).click();
+  await expect(rule).toContainText("2 items shared");
+
+  // the direct list says which rule shared them
+  await page.getByRole("tab", { name: "Shared directly" }).click();
+  await expect(page.getByText("via rule Demo for Bob").first()).toBeVisible();
+
+  const bob = await newPage(browser);
+  await signIn(bob, BOB);
+  await go(bob, "/sharing");
+  await expect(bob.getByText("Rule demo one").first()).toBeVisible();
+  await expect(bob.getByText("Rule demo two").first()).toBeVisible();
+});
+
+// Last: it leaves the owner with two-step verification on, so the tests above sign in with the password alone.
+test("two-step verification: enable, sign in with a code, backup code works once", async ({ page }) => {
+  await signIn(page, OWNER);
+  await go(page, "/account");
+  await page.getByRole("button", { name: "Set up", exact: true }).click();
+  const setup = page.getByRole("dialog", { name: "Authenticator app" });
+  await setup.getByRole("button", { name: "Continue" }).click();
+  await passwordIfAsked(page, setup.getByRole("button", { name: /Enter a key instead/ }));
+  await setup.getByRole("button", { name: /Enter a key instead/ }).click();
+  const secret = (await setup.getByLabel("Setup key").innerText()).replace(/\s/g, "");
+  await setup.getByLabel("6-digit code").fill(totp(secret));
+  await setup.getByRole("button", { name: "Verify and continue" }).click();
+  await expect(setup.getByText("Save your backup codes")).toBeVisible();
+  const backup = (await setup.getByRole("list", { name: "Backup codes" }).getByRole("listitem").first().innerText()).trim();
   expect(backup).toMatch(/^[0-9a-f]{5}-[0-9a-f]{5}$/);
-  await page.getByRole("button", { name: "I saved them" }).click();
+  await setup.getByLabel("I have saved my backup codes").check();
+  await setup.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("Two-step verification is on.")).toBeVisible();
   await signOut2(page);
 
   // password alone is not enough, a wrong code is refused, the right one works
@@ -872,7 +1451,6 @@ test("two-step verification: enable, sign in with a code, backup code works once
   await expect(page.getByRole("alert")).toBeVisible();
   await field(page, "Verification code").fill(backup);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await unlockWith(page, OWNER.passphrase);
   await expectVault(page);
 
   // the same backup code cannot be used again
@@ -885,9 +1463,3 @@ test("two-step verification: enable, sign in with a code, backup code works once
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
 });
-
-async function signOut2(page: Page) {
-  await go(page, "/vault");
-  await signOut(page);
-}
-

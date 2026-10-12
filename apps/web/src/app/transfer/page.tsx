@@ -1,14 +1,17 @@
 "use client";
 
-import { decryptExport, deriveLoginAuthKey, encryptExport, encryptItem, type EncryptedExport, type LoginKeys, type OpenedVault } from "@pm/crypto";
+import { decryptExport, encryptExport, encryptItem, type EncryptedExport, type OpenedVault } from "@pm/crypto";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
+import { ArrowLeftRight, Plus } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
-import { Button, Card, ErrorText, Field, Notice, PageHeader } from "@/components/ui";
+import { Button, Card, EmptyState, ErrorText, Field, Notice, PageHeader, inputClass } from "@/components/ui";
+import { VaultDetailsDialog } from "@/components/vault-dialogs";
 import { api, ApiError } from "@/lib/api";
 import { mapColumns, parseCsv, toCsv } from "@/lib/csv";
 import { fromLoginRecord, loadVaultData, toLoginRecord, type LoginRecord } from "@/lib/items";
 import { useSession } from "@/lib/session";
+import { CANCELLED, useStepUp } from "@/lib/step-up";
 
 const FIELDS: (keyof LoginRecord)[] = ["title", "username", "password", "url", "notes"];
 
@@ -31,10 +34,15 @@ const msg = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Er
 
 export default function Transfer() {
   const router = useRouter();
-  const { status, activeVault: vault } = useSession();
+  const { status, activeVault, vaults } = useSession();
+  // Import into, and export from, the vault picked here (the one open in the vault page to start with).
+  const [vaultId, setVaultId] = useState<string | null>(null);
+  const vault = vaults.find((v) => v.id === vaultId) ?? activeVault;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const { run: confirmed } = useStepUp();
 
   useEffect(() => {
     if (status === "anonymous" || status === "locked") router.replace("/login");
@@ -69,12 +77,17 @@ export default function Transfer() {
 
   const exportPlain = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const f = new FormData(e.currentTarget);
     return run(async () => {
-      const keys = await api<LoginKeys>("GET", "/auth/keys");
-      await api("POST", "/auth/step-up", { authKey: await deriveLoginAuthKey(String(f.get("password")), keys.kdfSalt, keys.kdfParams) });
       const items = await exportRecords(vault!);
-      await api("POST", `/vaults/${vault!.id}/transfers`, { kind: "export_plaintext", count: items.length });
+      // Always "are you sure?"; the account password too when it is due (the server wants a fresh one for this).
+      const ok = await confirmed(() => api("POST", `/vaults/${vault!.id}/transfers`, { kind: "export_plaintext", count: items.length }), {
+        confirm: true,
+        destructive: true,
+        title: "Download every password in readable form?",
+        message: `${items.length} items from "${vault!.meta.name}" go into a plain CSV file. Anyone who gets the file can read them.`,
+        confirmLabel: "Download CSV",
+      });
+      if (ok === CANCELLED) return "Nothing was exported.";
       download("vault-export.csv", "text/csv", toCsv([FIELDS as string[], ...items.map((i) => FIELDS.map((k) => i[k]))]));
       return `Exported ${items.length} items as UNENCRYPTED CSV. Delete the file when you are done with it.`;
     });
@@ -129,10 +142,35 @@ export default function Transfer() {
     });
   };
 
-  if (status !== "unlocked" || !vault) return null;
+  if (status !== "unlocked") return null;
+  // Someone without a vault of their own (and none shared) still gets the page: it says what to do instead of nothing.
+  if (!vault)
+    return (
+      <AppShell>
+        <PageHeader title="Import and export" subtitle="Move logins in from another manager, or take an encrypted copy out." />
+        <EmptyState icon={ArrowLeftRight} title="You don't have a vault yet">
+          <p>Import puts logins into one of your vaults, and export copies one out. Create a vault first.</p>
+          <Button className="mt-4" icon={Plus} onClick={() => setCreating(true)}>
+            Create a vault
+          </Button>
+        </EmptyState>
+        {creating && <VaultDetailsDialog onClose={() => setCreating(false)} onSaved={(id) => setVaultId(id)} />}
+      </AppShell>
+    );
   return (
     <AppShell>
       <PageHeader title="Import and export" subtitle="Move logins in from another manager, or take an encrypted copy out." />
+      <label className="flex max-w-md items-center gap-3 text-sm">
+        <span className="shrink-0 font-medium">Vault</span>
+        <select aria-label="Vault to import into and export from" value={vault.id} onChange={(e) => setVaultId(e.target.value)} className={inputClass}>
+          {vaults.map((v) => (
+            <option key={v.id} value={v.id}>
+              {v.meta.name}
+              {v.owner === false ? ` (shared by ${v.ownerEmail ?? "someone else"})` : ""}
+            </option>
+          ))}
+        </select>
+      </label>
       <ErrorText error={error} />
       {notice && (
         <Notice tone="ok">{notice}</Notice>
@@ -161,7 +199,6 @@ export default function Transfer() {
       <Card title="Export (plain CSV)">
         <form onSubmit={exportPlain} className="space-y-3">
           <p className="text-sm text-danger">This file contains every password in readable form. Only use it to move to another tool, then delete it.</p>
-          <Field name="password" type="password" label="Account password" required autoComplete="current-password" />
           <Button type="submit" variant="danger" disabled={busy}>
             Download unencrypted CSV
           </Button>

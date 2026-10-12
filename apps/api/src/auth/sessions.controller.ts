@@ -9,8 +9,9 @@ import { AuthedRequest, SessionGuard } from "./guards";
 import { SESSION_COOKIE } from "./session.service";
 
 /**
- * "Where am I signed in?" People can see their own sessions and end any of them. Ending all the others needs a recent
- * password confirmation, because it is what you do when a device is lost. The same controller carries the organization
+ * "Where am I signed in?" People can see their own sessions and, with `account.sessions.manage` (own scope), end any of
+ * them; signing out of the one in use is always possible. Ending all the others needs a recent password confirmation,
+ * because it is what you do when a device is lost. Administrators end someone else's with `member.revoke_sessions`. The same controller carries the organization
  * limit for the idle auto-lock (the lock itself runs in the browser, where the keys are).
  */
 @Controller()
@@ -47,8 +48,9 @@ export class SessionsController {
   async end(@Param("id", new ZodPipe(idSchema)) id: string, @Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
     const s = await this.prisma.session.findFirst({ where: { id, userId: req.session.userId, revokedAt: null } });
     if (!s) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
+    if (id !== req.session.id) await this.access.requireSelf(req.session.userId, "account.sessions.manage");
     await this.prisma.$transaction(async (tx) => {
-      await tx.session.update({ where: { id }, data: { revokedAt: new Date() } });
+      await tx.session.update({ where: { id }, data: { revokedAt: new Date(), endReason: id === req.session.id ? "signed_out" : "ended_by_you" } });
       await this.audit.append({ actorId: req.session.userId, action: "session.revoke", resource: `session:${id}`, outcome: "success", ip: req.ip, detail: { current: id === req.session.id } }, tx);
     });
     const current = id === req.session.id;
@@ -59,12 +61,13 @@ export class SessionsController {
   @Post("auth/sessions/revoke-others")
   @HttpCode(200)
   async endOthers(@Req() req: AuthedRequest) {
+    await this.access.requireSelf(req.session.userId, "account.sessions.manage");
     const at = req.session.stepUpAt;
     if (!at || Date.now() - at.getTime() > STEP_UP_WINDOW_SECONDS * 1000) {
       throw new ForbiddenException({ code: "STEP_UP_REQUIRED", message: "Re-enter your password to continue" });
     }
     return this.prisma.$transaction(async (tx) => {
-      const { count } = await tx.session.updateMany({ where: { userId: req.session.userId, revokedAt: null, id: { not: req.session.id } }, data: { revokedAt: new Date() } });
+      const { count } = await tx.session.updateMany({ where: { userId: req.session.userId, revokedAt: null, id: { not: req.session.id } }, data: { revokedAt: new Date(), endReason: "ended_by_you" } });
       await this.audit.append({ actorId: req.session.userId, action: "session.revoke_all", outcome: "success", ip: req.ip, detail: { revoked: count } }, tx);
       return { revoked: count };
     });

@@ -24,7 +24,13 @@ const schema = z
     SMTP_FROM: z.string().min(3).max(200).optional(),
     /** A session that has not been used for this many minutes is ended (0 = only the 12 hour limit applies). */
     SESSION_IDLE_TIMEOUT_MINUTES: z.coerce.number().int().min(0).max(1440).default(60),
-    /** How many vaults one person can own. */
+    /**
+     * Everyone must use two-step verification. People without it set up an authenticator app right after entering
+     * their password (at sign-up or at their next sign-in); no session starts before that.
+     */
+    MFA_REQUIRED: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
+    /** How many vaults one person can own (template libraries do not count). */
+    MAX_VAULTS_PER_USER: z.coerce.number().int().min(1).max(1000).default(50),
     /** How many earlier versions of an item to keep (0 turns history off). */
     ITEM_HISTORY_MAX: z.coerce.number().int().min(0).max(100).default(10),
     /** Days a deleted item stays in the recycle bin before it is erased for good (0 keeps it until someone empties the bin). */

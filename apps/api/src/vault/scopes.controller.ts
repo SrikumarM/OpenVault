@@ -399,22 +399,26 @@ export class ScopesController {
     return { shares: out };
   }
 
-  /** What I shared: folders and items of my vault with the people who have them, and my vault's own members. */
+  /** What I shared, vault by vault: shared folders and items with the people who have them, and each vault's own members. */
   @Get("shared-by-me")
   async sharedByMe(@Req() req: AuthedRequest) {
     const me = req.session.userId;
-    const vault = await this.prisma.vault.findFirst({ where: { ownerId: me }, select: { id: true } });
-    if (!vault) return { vaultId: null, scopes: [], vaultMembers: [] };
-    const rows = await this.prisma.scopeKey.findMany({ where: { vaultId: vault.id }, orderBy: { createdAt: "asc" } });
-    const members = await this.prisma.keyEnvelope.findMany({ where: { vaultId: vault.id, userId: { not: me } }, distinct: ["userId"], include: { user: { select: { email: true } } } });
-    const vaultGrants = await this.prisma.grant.findMany({ where: { scopeType: "vault", scopeId: vault.id, userId: { in: members.map((m) => m.userId) } } });
-    return {
-      vaultId: vault.id,
-      scopes: await Promise.all(rows.map(async (s) => ({ id: s.id, scopeType: s.scopeType, scopeId: s.scopeId, members: await this.members(s) }))),
-      vaultMembers: members.map((m) => {
-        const g = vaultGrants.filter((x) => x.userId === m.userId);
-        return { userId: m.userId, email: m.user.email, level: g.some((x) => x.permission === "item.update") ? "edit" : "read", expiresAt: g[0]?.expiresAt?.toISOString() ?? null };
-      }),
-    };
+    const vaults = await this.prisma.vault.findMany({ where: { ownerId: me, kind: "STANDARD" }, select: { id: true }, orderBy: { createdAt: "asc" } });
+    const out = [];
+    for (const vault of vaults) {
+      const rows = await this.prisma.scopeKey.findMany({ where: { vaultId: vault.id }, orderBy: { createdAt: "asc" } });
+      const members = await this.prisma.keyEnvelope.findMany({ where: { vaultId: vault.id, userId: { not: me } }, distinct: ["userId"], include: { user: { select: { email: true } } } });
+      if (!rows.length && !members.length) continue;
+      const vaultGrants = await this.prisma.grant.findMany({ where: { scopeType: "vault", scopeId: vault.id, userId: { in: members.map((m) => m.userId) } } });
+      out.push({
+        vaultId: vault.id,
+        scopes: await Promise.all(rows.map(async (s) => ({ id: s.id, scopeType: s.scopeType, scopeId: s.scopeId, members: await this.members(s) }))),
+        vaultMembers: members.map((m) => {
+          const g = vaultGrants.filter((x) => x.userId === m.userId);
+          return { userId: m.userId, email: m.user.email, level: g.some((x) => x.permission === "item.update") ? "edit" : "read", expiresAt: g[0]?.expiresAt?.toISOString() ?? null };
+        }),
+      });
+    }
+    return { vaults: out };
   }
 }

@@ -31,7 +31,12 @@ const action = (parent: string, name: string, label: string, permission: string,
 
 export const RESOURCE_TREE: ResourceDef[] = [
   { key: "overview", type: "MENU", label: "Overview", route: "/dashboard", icon: "LayoutDashboard", permission: "dashboard.view" },
+  // Organization figures (people, who is online, two-step coverage…) next to your own: for those who may see the people.
+  action("overview", "org_stats", "See organization figures", "member.read", "ORG", "VIEW"),
 
+  // "Vaults" is the list of your vaults in the sidebar (and the page that manages them); "Vault" is the open one, whose
+  // tabs and actions depend on what you may do in it. The sidebar shows the vault list in place of both.
+  { key: "vaults", type: "MENU", label: "Vaults", route: "/vaults", icon: "Vault", permission: "vault.menu.view" },
   { key: "vault", type: "MENU", label: "Vault", route: "/vault", icon: "Vault", permission: "vault.menu.view", scope: "VAULT" },
   { key: "vault.items", parent: "vault", type: "TAB", label: "Logins", permission: "item.read", scope: "VAULT" },
   action("vault.items", "create", "Create items", "item.create"),
@@ -45,10 +50,15 @@ export const RESOURCE_TREE: ResourceDef[] = [
   action("vault.items", "history", "See earlier versions", "item.history_read", "VAULT", "VIEW"),
   action("vault.items", "share", "Share the vault", "sharing.create"),
   action("vault.items", "folders", "Create and change folders", "folder.create"),
-  { key: "vault.templates", parent: "vault", type: "TAB", label: "Templates", permission: "template.manage", scope: "VAULT", access: "MANAGE" },
   { key: "vault.trash", parent: "vault", type: "TAB", label: "Recycle bin", permission: "item.restore", scope: "VAULT" },
   action("vault.trash", "purge", "Erase items for good", "item.purge"),
   { key: "vault.settings", parent: "vault", type: "TAB", label: "Vault settings", permission: "vault.update", scope: "VAULT", access: "MANAGE" },
+
+  // Templates live outside any vault: yours and the organization's, usable in every vault.
+  { key: "templates", type: "MENU", label: "Templates", route: "/templates", icon: "LayoutTemplate", permission: "templates.menu.view" },
+  action("templates", "manage_org", "Manage the organization's templates", "org_template.manage", "ORG"),
+  action("templates", "export", "Export templates to a file", "templates.export", "ORG"),
+  action("templates", "import", "Import templates from a file", "templates.import", "ORG"),
 
   { key: "sharing", type: "MENU", label: "Sharing", icon: "Share2" },
   { key: "sharing.with_me", parent: "sharing", type: "SUBMENU", label: "Shared with me", route: "/sharing", icon: "Inbox", permission: "dashboard.view" },
@@ -61,7 +71,20 @@ export const RESOURCE_TREE: ResourceDef[] = [
 
   { key: "admin", type: "MENU", label: "Administration", icon: "ShieldCheck" },
   { key: "admin.audit", parent: "admin", type: "SUBMENU", label: "Audit", route: "/audit", icon: "History", permission: "logs.menu.view" },
-  { key: "admin.access", parent: "admin", type: "SUBMENU", label: "Access", route: "/access", icon: "UsersRound", permission: "organization.menu.view" },
+  // Other people (any scope). These actions never apply to yourself: the server answers NOT_SELF and the page offers the
+  // own-scope actions of Your account in their place.
+  { key: "admin.users", parent: "admin", type: "SUBMENU", label: "Users", route: "/access/users", icon: "Users", permission: "member.read" },
+  action("admin.users", "invite", "Invite and create users", "member.invite", "ORG"),
+  action("admin.users", "reset_mfa", "Reset two-step verification", "member.reset_mfa", "ORG"),
+  action("admin.users", "reset_passkeys", "Remove passkeys", "member.reset_passkeys", "ORG"),
+  action("admin.users", "revoke_sessions", "Sign people out", "member.revoke_sessions", "ORG"),
+  action("admin.users", "suspend", "Suspend and reactivate", "member.suspend", "ORG"),
+  action("admin.users", "remove", "Remove users", "member.remove", "ORG"),
+  // A person's own rules on top of their roles (an extra allow, or a deny that always wins), shown in their panel with
+  // a "check access" that explains any decision.
+  action("admin.users", "rules_read", "See people's rules and check their access", "permission.read", "ORG", "VIEW"),
+  action("admin.users", "rules_add", "Add rules for people", "permission.assign", "ORG"),
+  action("admin.users", "rules_remove", "Remove people's rules", "permission.revoke", "ORG"),
   { key: "admin.roles", parent: "admin", type: "SUBMENU", label: "Roles", route: "/access/roles", icon: "BadgeCheck", permission: "role.read" },
   action("admin.roles", "create", "Create roles", "role.create", "ORG"),
   action("admin.roles", "update", "Change roles", "role.update", "ORG"),
@@ -69,4 +92,15 @@ export const RESOURCE_TREE: ResourceDef[] = [
   action("admin.roles", "assign", "Give roles to people", "role.assign", "ORG"),
 
   { key: "settings", type: "MENU", label: "Settings", route: "/settings", icon: "Settings", permission: "settings.menu.view" },
+  action("settings", "icons", "Manage the organization's icons", "org_icon.manage", "ORG"),
+
+  // Your own account (own scope): everyone has the page; what it lets you change follows the self-service permissions,
+  // which an organization can take out of the Member role. Each action's counterpart on other people is under admin.users.
+  { key: "account", type: "MENU", label: "Your account", route: "/account", icon: "CircleUserRound" },
+  action("account", "passkeys", "Register and remove your passkeys", "account.passkeys.manage", "ORG"),
+  action("account", "mfa", "Set up or turn off your authenticator app", "account.mfa.manage", "ORG"),
+  action("account", "sessions", "End your sessions", "account.sessions.manage", "ORG"),
+  action("account", "password", "Change your password and vault passphrase", "account.password.change", "ORG"),
+  action("account", "escrow", "Join or leave recovery escrow", "account.escrow.enroll", "ORG"),
+  action("account", "activity", "See your activity", "account.activity.read", "ORG", "VIEW"),
 ];

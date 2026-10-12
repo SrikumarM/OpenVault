@@ -3,6 +3,8 @@ import { Atkinson_Hyperlegible_Mono, Atkinson_Hyperlegible_Next } from "next/fon
 import { headers } from "next/headers";
 import type { ReactNode } from "react";
 import { DialogsProvider } from "@/components/dialogs";
+import { IconsProvider } from "@/lib/icons";
+import { LibrariesProvider } from "@/lib/libraries";
 import { ManifestProvider } from "@/lib/manifest";
 import { SessionProvider } from "@/lib/session";
 import "./globals.css";
@@ -19,7 +21,11 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
       <body>
         <SessionProvider>
           <ManifestProvider>
-            <DialogsProvider>{children}</DialogsProvider>
+            <LibrariesProvider>
+              <IconsProvider>
+                <DialogsProvider>{children}</DialogsProvider>
+              </IconsProvider>
+            </LibrariesProvider>
           </ManifestProvider>
         </SessionProvider>
       </body>

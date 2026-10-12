@@ -1,5 +1,5 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, Patch, Post, Put, Req, UseGuards } from "@nestjs/common";
-import { PERMISSIONS } from "@pm/authorization";
+import { isSelfService, PERMISSIONS, SELF_SERVICE } from "@pm/authorization";
 import { assignRolesSchema, idSchema, roleSchema, rolePatchSchema, type AssignRolesRequest, type RolePatchRequest, type RoleRequest } from "@pm/validation";
 import { Prisma } from "@prisma/client";
 import { AccessService } from "../access/access.service";
@@ -7,8 +7,9 @@ import { AuditService } from "../audit/audit.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
+import { RbacService } from "./rbac.service";
 import { RequireResource, ResourceGuard } from "./resource.guard";
-import { BASELINE_ROLE_KEY, roleAssignable } from "./system-roles";
+import { BASELINE_ROLE_KEY, editableIn, roleAssignable } from "./system-roles";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
 const systemRole = () => new ForbiddenException({ code: "SYSTEM_ROLE", message: "Built-in roles cannot be changed" });
@@ -25,6 +26,7 @@ export class RolesController {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly rbac: RbacService,
   ) {}
 
   private async orgOf(userId: string): Promise<string> {
@@ -33,17 +35,8 @@ export class RolesController {
     return m.orgId;
   }
 
-  /** Rejects permissions that cannot be in a role, and ones the editor does not hold. */
-  private async checkPermissions(userId: string, permissions: string[]): Promise<void> {
-    const bad = permissions.filter((p) => !roleAssignable(p));
-    if (bad.length) {
-      throw new BadRequestException({ code: "NOT_ASSIGNABLE", message: "Access to vault contents comes from sharing a vault, not from a role", details: { permissions: bad } });
-    }
-    const { permissions: held } = await this.access.orgPermissions(userId);
-    const over = permissions.filter((p) => !held.has(p));
-    if (over.length) {
-      throw new ForbiddenException({ code: "ESCALATION", message: "You can only give permissions you hold yourself", details: { permissions: over } });
-    }
+  private checkPermissions(userId: string, permissions: string[]): Promise<void> {
+    return this.rbac.checkGivable(userId, permissions);
   }
 
   private dto(r: { id: string; key: string | null; name: string; description: string | null; system: boolean; permissions: { permission: string }[]; _count: { members: number } }, everyone: number) {
@@ -54,6 +47,8 @@ export class RolesController {
       description: r.description,
       system: r.system,
       permissions: r.permissions.map((p) => p.permission).sort(),
+      // What of a built-in role the organization may change (the Member role's self-service part); a custom role is all theirs.
+      editable: r.system ? [...PERMISSIONS.keys()].filter(editableIn(r.key)) : null,
       // The Member role applies to everyone; the others to the people they were given to.
       members: r.key === BASELINE_ROLE_KEY ? everyone : r._count.members,
     };
@@ -71,7 +66,10 @@ export class RolesController {
     return {
       roles: roles.map((r) => this.dto(r, everyone)),
       // Everything that may be put in a role, with its risk, and whether the caller holds it (only those can be given on).
-      catalog: [...PERMISSIONS.entries()].filter(([key]) => roleAssignable(key)).map(([key, risk]) => ({ key, risk, held: held.has(key) })),
+      // Self-service permissions also name their administrative counterpart (own and any).
+      catalog: [...PERMISSIONS.entries()]
+        .filter(([key]) => roleAssignable(key))
+        .map(([key, risk]) => ({ key, risk, held: held.has(key), ...(isSelfService(key) ? { own: true, counterpart: SELF_SERVICE[key] } : {}) })),
     };
   }
 
@@ -102,9 +100,9 @@ export class RolesController {
   async update(@Param("id", new ZodPipe(idSchema)) id: string, @Body(new ZodPipe(rolePatchSchema)) body: RolePatchRequest, @Req() req: AuthedRequest) {
     const me = req.session.userId;
     const orgId = await this.orgOf(me);
-    const role = await this.prisma.role.findFirst({ where: { id, orgId } });
+    const role = await this.prisma.role.findFirst({ where: { id, orgId }, include: { permissions: true } });
     if (!role) throw notFound();
-    if (role.system) throw systemRole();
+    if (role.system) return this.updateBuiltIn(role, body, req);
     if (body.permissions) await this.checkPermissions(me, body.permissions);
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -121,6 +119,37 @@ export class RolesController {
       throw e;
     }
     return { id };
+  }
+
+  /**
+   * A built-in role keeps its name and most of its permissions; only the part the organization may change (the Member
+   * role's self-service permissions) can be switched on or off. The Member role applies to everyone, so everyone's menu
+   * is refreshed.
+   */
+  private async updateBuiltIn(role: { id: string; orgId: string; key: string | null; name: string; description: string | null; permissions: { permission: string }[] }, body: RolePatchRequest, req: AuthedRequest) {
+    const editable = editableIn(role.key);
+    const renamed = (body.name !== undefined && body.name !== role.name) || (body.description !== undefined && (body.description || null) !== role.description);
+    if (renamed || !body.permissions) throw systemRole();
+    const have = role.permissions.map((p) => p.permission);
+    const next = new Set(body.permissions);
+    const fixedChanged = have.some((p) => !editable(p) && !next.has(p)) || [...next].some((p) => !editable(p) && !have.includes(p));
+    if (fixedChanged) {
+      throw new ForbiddenException({ code: "SYSTEM_ROLE", message: "Only the self-service and template-file permissions of the Member role can be changed" });
+    }
+    const added = [...next].filter((p) => !have.includes(p));
+    const removed = have.filter((p) => !next.has(p));
+    if (added.length) await this.checkPermissions(req.session.userId, added);
+    if (!added.length && !removed.length) return { id: role.id };
+    await this.prisma.$transaction(async (tx) => {
+      if (removed.length) await tx.rolePermission.deleteMany({ where: { roleId: role.id, permission: { in: removed } } });
+      if (added.length) await tx.rolePermission.createMany({ data: added.map((permission) => ({ roleId: role.id, permission })) });
+      if (role.key === BASELINE_ROLE_KEY) {
+        const everyone = await tx.membership.findMany({ where: { orgId: role.orgId }, select: { userId: true } });
+        await tx.user.updateMany({ where: { id: { in: everyone.map((m) => m.userId) } }, data: { permVersion: { increment: 1 } } });
+      } else await this.bumpHolders(tx, role.id);
+      await this.audit.append({ actorId: req.session.userId, action: "role.update", resource: `role:${role.id}`, outcome: "success", ip: req.ip, detail: { added, removed } }, tx);
+    });
+    return { id: role.id };
   }
 
   @Delete("roles/:id")

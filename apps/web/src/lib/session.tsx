@@ -15,7 +15,7 @@ import {
 import { startAuthentication } from "@simplewebauthn/browser";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, ApiError, setCsrf, setUnauthenticatedHandler } from "./api";
-import { useAutoLock, type AutoLock } from "./autolock";
+import { useAutoLock, type AutoLock, type LockReason } from "./autolock";
 import { getWithPrf } from "./webauthn-prf";
 
 interface State {
@@ -25,6 +25,35 @@ interface State {
   vaults: OpenedVault[];
   /** The vault has its own passphrase (otherwise the account password unlocks it). Known once signed in. */
   separatePassphrase?: boolean;
+  /** Signed out by the server: why, when it said (see `endedMessage`). */
+  ended?: string | null;
+  /** Locked: why (idle, hidden, or you asked). */
+  locked?: LockReason;
+}
+
+/**
+ * What to tell someone whose session ended without their asking, on the sign-in screen. Nothing when they signed out
+ * themselves or the server gave no reason.
+ */
+export function endedMessage(reason: string | null | undefined): string | null {
+  switch (reason) {
+    case "admin":
+      return "An administrator signed you out. Sign in again to continue.";
+    case "suspended":
+      return "Your account was suspended. Ask an administrator.";
+    case "idle":
+      return "You were signed out after a period without activity.";
+    case "expired":
+      return "Your session reached its 12-hour limit. Sign in again to continue.";
+    case "password_changed":
+      return "Your password was changed, so your other sessions were signed out.";
+    case "recovered":
+      return "Your account was recovered, so every session was signed out.";
+    case "ended_by_you":
+      return "This session was ended from another of your devices.";
+    default:
+      return null;
+  }
 }
 
 interface Ctx extends State {
@@ -32,14 +61,19 @@ interface Ctx extends State {
   /** The vault the app is working in. Kept for this browser tab only. */
   activeVault: OpenedVault | null;
   setActiveVault(id: string): void;
-  /** Signs in. With a separate vault passphrase the vault stays locked unless `passphrase` is given too. */
+  /**
+   * Signs in. With a separate vault passphrase the vault stays locked unless `passphrase` is given too. Throws
+   * `MFA_ENROLLMENT_REQUIRED` (details: ticket, secret, otpauthUri) when two-step verification must be set up first.
+   */
   login(email: string, password: string, totp?: string, passphrase?: string): Promise<void>;
+  /** Finishes a sign-in that needed two-step set-up: the first code from the app. Returns the backup codes. */
+  completeEnrollment(ticket: string, code: string, password: string, passphrase?: string): Promise<string[]>;
   loginWithPasskey(email: string, password: string): Promise<void>;
   /** No password: the passkey proves who you are and, through PRF, also opens the vault. */
   signInWithPasskey(email: string): Promise<void>;
   /** Unlocks with the vault passphrase (or the account password, for accounts without a separate passphrase). */
   unlock(secret: string): Promise<void>;
-  /** After a passphrase was set or changed in Settings. */
+  /** After a passphrase was set or changed in Your account. */
   markSeparatePassphrase(): void;
   adopt(email: string, csrf: string, account: UnlockedAccount, separatePassphrase?: boolean): Promise<void>;
   lock(): void;
@@ -98,20 +132,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const keys = await api<LoginKeys>("GET", "/auth/keys").catch(() => null);
         setState({ status: "locked", email: r.user.email, vaults: [], separatePassphrase: keys ? hasVaultPassphrase(keys) : undefined });
       })
-      .catch(() => setState({ status: "anonymous", vaults: [] }));
+      // The handler below may already have said why the old session ended; keep that.
+      .catch(() => setState((s) => (s.status === "anonymous" ? s : { status: "anonymous", vaults: [] })));
   }, []);
 
-  const lock = useCallback(() => {
-    setState((s) => (s.status === "unlocked" ? { status: "locked", email: s.email, vaults: [], separatePassphrase: s.separatePassphrase } : s));
+  const lockFor = useCallback((locked: LockReason) => {
+    setState((s) => (s.status === "unlocked" ? { status: "locked", email: s.email, vaults: [], separatePassphrase: s.separatePassphrase, locked } : s));
   }, []);
+  const lock = useCallback(() => lockFor({ why: "manual" }), [lockFor]);
 
-  const autoLock = useAutoLock(state.status === "unlocked", lock);
+  const autoLock = useAutoLock(state.status === "unlocked", lockFor);
 
-  // The server ended the session (signed out elsewhere, idle too long): go back to the sign-in screen.
+  // The server ended the session (an administrator signed you out, idle too long…): back to the sign-in screen, which
+  // says why.
   useEffect(() => {
-    setUnauthenticatedHandler(() => {
+    setUnauthenticatedHandler((reason) => {
       setCsrf(null);
-      setState((s) => (s.status === "anonymous" ? s : { status: "anonymous", vaults: [] }));
+      setState((s) => (s.status === "anonymous" && (s.ended ?? null) === reason ? s : { status: "anonymous", vaults: [], ended: reason }));
     });
     return () => setUnauthenticatedHandler(null);
   }, []);
@@ -127,9 +164,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return deriveLoginAuthKey(password, pre.kdfSalt, pre.kdfParams);
   }, []);
 
-  const finishLogin = useCallback(
-    async (email: string, password: string, authKey: string, extra: object, passphrase?: string) => {
-      const res = await api<{ csrfToken: string; user: { email: string }; keys: LoginKeys }>("POST", "/auth/login", { email, authKey, ...extra });
+  /** After the server accepted the sign-in: open the vault with the password, or wait for the passphrase. */
+  const afterSignIn = useCallback(
+    async (res: { csrfToken: string; user: { email: string }; keys: LoginKeys }, password: string, passphrase?: string) => {
       const separate = hasVaultPassphrase(res.keys);
       // Signed in. With its own passphrase the vault stays locked until that is entered (the Unlock step).
       if (separate && !passphrase) {
@@ -146,6 +183,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       await adopt(res.user.email, res.csrfToken, account, separate);
     },
     [adopt],
+  );
+
+  const finishLogin = useCallback(
+    async (email: string, password: string, authKey: string, extra: object, passphrase?: string) =>
+      afterSignIn(await api<{ csrfToken: string; user: { email: string }; keys: LoginKeys }>("POST", "/auth/login", { email, authKey, ...extra }), password, passphrase),
+    [afterSignIn],
+  );
+
+  const completeEnrollment = useCallback(
+    async (ticket: string, code: string, password: string, passphrase?: string) => {
+      const res = await api<{ csrfToken: string; user: { email: string }; keys: LoginKeys; backupCodes: string[] }>("POST", "/auth/mfa/enroll", { ticket, code });
+      await afterSignIn(res, password, passphrase);
+      return res.backupCodes;
+    },
+    [afterSignIn],
   );
 
   const login = useCallback(
@@ -210,8 +262,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ ...state, autoLock, activeVault, setActiveVault, login, loginWithPasskey, signInWithPasskey, unlock, markSeparatePassphrase, adopt, lock, logout, reloadVaults }),
-    [state, autoLock, activeVault, setActiveVault, login, loginWithPasskey, signInWithPasskey, unlock, markSeparatePassphrase, adopt, lock, logout, reloadVaults],
+    () => ({ ...state, autoLock, activeVault, setActiveVault, login, completeEnrollment, loginWithPasskey, signInWithPasskey, unlock, markSeparatePassphrase, adopt, lock, logout, reloadVaults }),
+    [state, autoLock, activeVault, setActiveVault, login, completeEnrollment, loginWithPasskey, signInWithPasskey, unlock, markSeparatePassphrase, adopt, lock, logout, reloadVaults],
   );
   return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;
 }

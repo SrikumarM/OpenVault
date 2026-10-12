@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, HttpException, Inject, Post, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, HttpException, Inject, Post, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
 import { mfaCodeSchema, type MfaCodeRequest } from "@pm/validation";
 import { Prisma } from "@prisma/client";
 import { AuditService } from "../audit/audit.service";
@@ -9,7 +9,7 @@ import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { RedisService } from "../common/redis.service";
 import { AuthedRequest, SessionGuard } from "./guards";
-import { STEP_UP_WINDOW_SECONDS } from "../access/access.service";
+import { AccessService, STEP_UP_WINDOW_SECONDS } from "../access/access.service";
 import { hashBackupCode, newBackupCodes, newTotpSecret, openSecret, otpauthUri, base32, sealSecret, verifyTotp } from "./totp";
 
 const bad = () => new UnauthorizedException({ code: "INVALID_CODE", message: "Invalid code" });
@@ -44,6 +44,11 @@ export async function checkSecondFactor(
   return false;
 }
 
+/**
+ * Your own authenticator app (own scope, `account.mfa.manage`). The setup that two-step verification forces at sign-in
+ * is not this: it runs before there is a session (`POST /auth/mfa/enroll`), so a person whose organization took this
+ * permission away can still always complete it. An administrator resets someone's app with `member.reset_mfa`.
+ */
 @Controller("auth/mfa")
 @UseGuards(SessionGuard)
 export class MfaController {
@@ -51,6 +56,7 @@ export class MfaController {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly audit: AuditService,
+    private readonly access: AccessService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -74,17 +80,19 @@ export class MfaController {
   @Post("setup")
   @HttpCode(200)
   async setup(@Req() req: AuthedRequest) {
+    await this.access.requireSelf(req.session.userId, "account.mfa.manage");
     this.requireStepUp(req);
     const u = req.session.user;
     if (u.totpEnabledAt) throw new BadRequestException({ code: "MFA_ALREADY_ENABLED", message: "Two-step verification is already on" });
     const secret = newTotpSecret();
     await this.prisma.user.update({ where: { id: u.id }, data: { totpSecretEnc: sealSecret(this.config.AUDIT_HMAC_KEY, u.id, secret), totpLastStep: null } });
-    return { secret: base32(secret), otpauthUri: otpauthUri("Password Manager", u.email, secret) };
+    return { secret: base32(secret), otpauthUri: otpauthUri("Open Vault", u.email, secret) };
   }
 
   @Post("enable")
   @HttpCode(200)
   async enable(@Body(new ZodPipe(mfaCodeSchema)) body: MfaCodeRequest, @Req() req: AuthedRequest) {
+    await this.access.requireSelf(req.session.userId, "account.mfa.manage");
     const u = req.session.user;
     if (!(await this.redis.allow(`mfa:${u.id}`, 10, 300))) throw new HttpException({ code: "RATE_LIMITED", message: "Too many requests" }, 429);
     if (u.totpEnabledAt || !u.totpSecretEnc) throw new BadRequestException({ code: "MFA_NOT_PENDING", message: "Start setup first" });
@@ -102,9 +110,14 @@ export class MfaController {
   @Post("disable")
   @HttpCode(204)
   async disable(@Body(new ZodPipe(mfaCodeSchema)) body: MfaCodeRequest, @Req() req: AuthedRequest): Promise<void> {
+    await this.access.requireSelf(req.session.userId, "account.mfa.manage");
     this.requireStepUp(req);
     const u = req.session.user;
     if (!(await this.redis.allow(`mfa:${u.id}`, 10, 300))) throw new HttpException({ code: "RATE_LIMITED", message: "Too many requests" }, 429);
+    // Where two-step verification is required, the authenticator app can only go if a passkey still covers it.
+    if (this.config.MFA_REQUIRED && (await this.prisma.webAuthnCredential.count({ where: { userId: u.id } })) === 0) {
+      throw new ConflictException({ code: "MFA_REQUIRED_BY_POLICY", message: "Two-step verification is required here. Add a passkey before turning the authenticator app off." });
+    }
     if (!u.totpEnabledAt || !(await checkSecondFactor(this.prisma, this.config, u, body.code))) throw bad();
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({ where: { id: u.id }, data: { totpEnabledAt: null, totpSecretEnc: null, totpLastStep: null, backupCodeHashes: Prisma.DbNull } });

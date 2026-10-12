@@ -11,6 +11,12 @@ const TOUCH_EVERY_MS = 60_000;
 
 export type ActiveSession = Session & { user: User };
 
+/** Why a session ended, as the sign-in screen explains it to whoever still holds its cookie. */
+export type EndReason = "signed_out" | "admin" | "suspended" | "idle" | "expired" | "password_changed" | "recovered" | "ended_by_you";
+
+/** What a cookie stands for: a live session, or one that ended (with why, when the server knows; never for a stranger's token). */
+export type Inspected = { session: ActiveSession; ended?: undefined } | { session: null; ended: EndReason | null };
+
 const hashToken = (token: string): string => createHash("sha256").update(token).digest("hex");
 
 @Injectable()
@@ -32,35 +38,45 @@ export class SessionService {
   }
 
   async resolve(token: string | undefined): Promise<ActiveSession | null> {
-    if (!token || token.length > 128) return null;
+    return (await this.inspect(token)).session;
+  }
+
+  /**
+   * Like `resolve`, and for a session that has ended it also says why, so the person is not just dropped on the sign-in
+   * screen without a word. Only the holder of the cookie learns this; an unknown token gets no reason.
+   */
+  async inspect(token: string | undefined): Promise<Inspected> {
+    if (!token || token.length > 128) return { session: null, ended: null };
     const session = await this.prisma.session.findUnique({
       where: { tokenHash: hashToken(token) },
       include: { user: true },
     });
-    if (!session || session.revokedAt || session.expiresAt <= new Date()) return null;
-    if (session.user.status !== "ACTIVE") return null;
+    if (!session) return { session: null, ended: null };
+    if (session.revokedAt) return { session: null, ended: (session.endReason as EndReason | null) ?? null };
+    if (session.expiresAt <= new Date()) return { session: null, ended: "expired" };
+    if (session.user.status !== "ACTIVE") return { session: null, ended: session.user.status === "SUSPENDED" ? "suspended" : null };
 
     // Idle timeout: a session nobody has used for a while is ended, so a forgotten browser does not stay signed in.
     const idleMs = this.config.SESSION_IDLE_TIMEOUT_MINUTES * 60_000;
     const idle = Date.now() - session.lastSeenAt.getTime();
     if (idleMs > 0 && idle > idleMs) {
-      await this.revoke(session.id);
-      return null;
+      await this.revoke(session.id, "idle");
+      return { session: null, ended: "idle" };
     }
     if (idle > TOUCH_EVERY_MS) await this.prisma.session.update({ where: { id: session.id }, data: { lastSeenAt: new Date() } }).catch(() => undefined);
-    return session;
+    return { session };
   }
 
   async markStepUp(sessionId: string): Promise<void> {
     await this.prisma.session.update({ where: { id: sessionId }, data: { stepUpAt: new Date() } });
   }
 
-  async revokeAllForUser(userId: string): Promise<void> {
-    await this.prisma.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+  async revokeAllForUser(userId: string, endReason: EndReason): Promise<void> {
+    await this.prisma.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date(), endReason } });
   }
 
-  async revoke(sessionId: string): Promise<void> {
-    await this.prisma.session.updateMany({ where: { id: sessionId, revokedAt: null }, data: { revokedAt: new Date() } });
+  async revoke(sessionId: string, endReason: EndReason): Promise<void> {
+    await this.prisma.session.updateMany({ where: { id: sessionId, revokedAt: null }, data: { revokedAt: new Date(), endReason } });
   }
 }
 

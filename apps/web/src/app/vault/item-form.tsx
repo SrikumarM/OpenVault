@@ -1,11 +1,12 @@
 "use client";
 
-import type { TemplateDef, TemplateField } from "@pm/crypto";
+import { hasGenerator, type TemplateDef, type TemplateField } from "@pm/crypto";
 import { Star, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Badge, Button, Field, TextArea, inputClass } from "@/components/ui";
 import { isSecret, type ItemData } from "@/lib/items";
 import { PasswordField } from "./password-field";
+import { IconPicker } from "@/components/icon-picker";
 
 /** Renders one template field. Secrets are masked until the eye is toggled. */
 function TemplateInput({ f, value, onChange }: { f: TemplateField; value: string; onChange: (v: string) => void }) {
@@ -36,9 +37,27 @@ function TemplateInput({ f, value, onChange }: { f: TemplateField; value: string
         {f.label}
       </label>
     );
-  if (isSecret(f)) return <PasswordField label={label} value={value} onChange={onChange} required={f.required} hint={f.help} masked />;
+  // Hidden and "offer the generator" are separate choices: a hidden field gets the eye, the generator only when asked for.
+  if (isSecret(f) || hasGenerator(f)) return <PasswordField label={label} value={value} onChange={onChange} required={f.required} hint={f.help} masked={isSecret(f)} generate={hasGenerator(f)} />;
   const type = f.kind === "number" ? "number" : f.kind === "date" ? "date" : f.kind === "email" ? "email" : f.kind === "url" ? "url" : "text";
   return <Field label={label} type={type} required={f.required} autoComplete="off" hint={f.help} value={value} onChange={(e) => onChange(e.target.value)} />;
+}
+
+/**
+ * The fields of a template exactly as people will fill them in (the same inputs as the item form), with throwaway
+ * values: the preview on the Templates page.
+ */
+export function TemplatePreview({ template }: { template: TemplateDef }) {
+  const [values, setValues] = useState<Record<string, string>>({});
+  return (
+    <div className="space-y-4">
+      <Field label="Title *" value={values.__title ?? ""} onChange={(e) => setValues({ ...values, __title: e.target.value })} />
+      {template.fields.map((f) => (
+        <TemplateInput key={f.id} f={{ ...f, label: f.label || "Untitled field" }} value={values[f.id] ?? f.default ?? ""} onChange={(v) => setValues({ ...values, [f.id]: v })} />
+      ))}
+      <TextArea label="Notes" rows={2} value={values.__notes ?? ""} onChange={(e) => setValues({ ...values, __notes: e.target.value })} />
+    </div>
+  );
 }
 
 /** Comma-separated tags with removable chips. */
@@ -104,6 +123,7 @@ export function ItemForm({
   onSubmit,
   onCancel,
   extra,
+  header,
 }: {
   data: ItemData;
   onChange: (d: ItemData) => void;
@@ -117,6 +137,8 @@ export function ItemForm({
   onSubmit: () => void;
   onCancel: () => void;
   extra?: ReactNode;
+  /** Shown above the fields: which template the item is made from. */
+  header?: ReactNode;
 }) {
   const set = (patch: Partial<ItemData>) => onChange({ ...data, ...patch });
   const setValue = (id: string, v: string) => onChange({ ...data, values: { ...(data.values ?? {}), [id]: v } });
@@ -129,10 +151,12 @@ export function ItemForm({
       }}
       className="space-y-4"
     >
+      {header}
       <div className={template ? "" : "grid gap-4 sm:grid-cols-2"}>
         <Field label="Title" required value={data.title} onChange={(e) => set({ title: e.target.value })} />
         {!template && <Field label="Username" autoComplete="off" value={data.username} onChange={(e) => set({ username: e.target.value })} />}
       </div>
+      <IconPicker value={data.icon} onChange={(icon) => set({ icon })} name={data.title} />
 
       {template ? (
         <div className="space-y-4">

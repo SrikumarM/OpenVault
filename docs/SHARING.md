@@ -33,3 +33,10 @@ Fingerprints are shown at share time. A changed fingerprint for a known user is 
 ## Tests required
 
 Share, accept, revoke and rotate; an expired share denies; a pending share gives no data; a swapped public key is detected through the fingerprint; a removed member cannot decrypt new revisions after rotation.
+
+## Shared by me: directly and by rules
+
+"Shared by me" has two tabs:
+
+- **Shared directly:** whole vaults, folders and items, with who has them and until when. **New share** starts one from here.
+- **Shared by rules:** share the items of a vault (or a folder) that match conditions (title, username, tag, website) with chosen people. The browser finds the matches and shares each item as an ordinary item share. **Sync** shares what matches since, after a preview. Items that no longer match keep being shared unless you tick "Stop sharing them" (each then gets a new key). Each person's key fingerprint is checked against the one pinned in the rule before anything is shared with them. See [ADR-010](adr/010-everyday-administration.md).

@@ -165,7 +165,7 @@ Item payloads gain optional fields, all inside the encrypted JSON: `tags`, `favo
 
 ## Account password and vault passphrase
 
-An account has two secrets with separate jobs.
+New accounts are made with the account password only (`vaultKdfSalt` null): the same password derives the auth key and, through a different HKDF label, the KEK. A separate vault passphrase can be added later; then the two secrets have separate jobs:
 
 - **Account password.** Argon2id(password, `kdfSalt`) then HKDF "pm/auth/v1" gives the auth key. The server stores only a slow hash of that key. It signs in, together with 2-step verification, and confirms sensitive actions (step-up). It does not decrypt anything.
 - **Vault passphrase.** Argon2id(passphrase, `vaultKdfSalt`) then HKDF "pm/kek/v1" gives the KEK, which wraps the Account Key. The passphrase never leaves the browser and the server cannot check it; a wrong one simply fails to decrypt.
@@ -192,3 +192,17 @@ vault key ──wraps──► scope key (folder F) ──wraps──► scope k
 - Removing a recipient deletes their envelope and grants, then the browser replaces the scope key: every governed key is re-wrapped under the new version and sealed to the people who remain. Stopping a share re-wraps everything back under the parent key.
 - A vault key rotation re-wraps only the top-level scope keys; what is under them keeps its scope key.
 - Items and folders cannot move across the edge of a shared folder (`SCOPE_BOUNDARY`), and a binned item restores only where the key it was deleted under still applies (`SCOPE_MISMATCH`).
+
+## Several vaults, template libraries, moving items
+
+- **Vaults.** Each vault has a random 256-bit key, sealed to the public key of each person who may open it (the owner included), bound to the vault id and key version. Name, colour and description are one encrypted `vault-meta` payload under the vault key. There is no limit in the design; the server caps owned vaults at `MAX_VAULTS_PER_USER`.
+- **Template libraries** are vaults of kind `LIBRARY`: your personal one, and one per organization. Their templates are encrypted exactly like a vault's (`template` context, bound to id and revision). The organization's key is sealed by an administrator's browser to each member's public key; when people leave, their envelope is removed and the key is replaced with the normal vault rotation.
+- **Built-in templates** (Server, Database, SSH key, API key, Secure note, Payment card, Identity, Wi-Fi network, Software licence) live in the app's code with fixed field keys, under the library id `builtin`. Using one makes a copy in the vault exactly like a library template, so the server sees nothing new.
+- **Copies in a vault.** Using a library template in a vault stores a copy under that vault's key whose encrypted definition carries `source: { libraryId, templateId, revision }`. The browser reuses the copy for the same revision and makes a new one after the library template changes. Share recipients get their own copies under the scope key, as before.
+- **Moving an item to another vault** decrypts nothing but small keys: the item key, the keys of its earlier versions and the file keys are unwrapped with the source keys and wrapped again under the destination vault key (`rewrapItemForVault`). Payloads are bound to the item id and revision, not to a vault, so they stay as they are.
+
+## Sharing rules, icons, and the generator without repeats
+
+- **Sharing rules** ([ADR-010](adr/010-everyday-administration.md)). A rule's definition (name, where, conditions, people with pinned key fingerprints) is AES-256-GCM under `HKDF(AccountKey, "pm/share-rule/v1")`, AAD `share-rule | <rule id> | <revision>`, key id `ak-rule`. The Account Key does not change with password, passphrase or recovery changes, and vault-key rotation never touches it. Each share a rule makes is an ordinary item scope key (section "Sharing a folder or a single item").
+- **Icons.** `VaultMeta.icon` and the item payload's `icon` hold `lucide:<Name>` or `org:<id>`, encrypted like the rest of the metadata. The pictures of the organization's library are not encrypted (they are not secret).
+- **Generator, no repeated characters.** Characters are drawn without replacement (one from each chosen class first, then the rest of the pool, then a shuffle); the length is limited to the pool size. Entropy is Σ log₂(P − i) for i from 0 to L − 1.

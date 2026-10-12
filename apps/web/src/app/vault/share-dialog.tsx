@@ -1,39 +1,20 @@
 "use client";
 
-import {
-  decryptScopeTemplate,
-  encryptScopeTemplate,
-  fromB64u,
-  newScopeKey,
-  rewrapGoverned,
-  scopeKid,
-  sealScopeKeyFor,
-  wrapScopeKey,
-  type Governed,
-  type OpenedVault,
-} from "@pm/crypto";
+import type { OpenedVault } from "@pm/crypto";
 import { Fingerprint, ShieldCheck, Trash2, UserPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useDialogs } from "@/components/dialogs";
 import { Modal } from "@/components/modal";
-import { Avatar, Badge, Button, ErrorText, inputClass } from "@/components/ui";
+import { Avatar, Button, ErrorText, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
-import { effectiveTemplateId, subtreeIds, type VaultData } from "@/lib/items";
+import type { VaultData } from "@/lib/items";
+import { addToScope, lookupRecipient, removeFromScope, shareFirst, stopSharing, type Recipient, type ShareTarget as Target } from "@/lib/scope-share";
 
-export interface ShareTarget {
-  scopeType: "FOLDER" | "ITEM";
-  scopeId: string;
+export interface ShareTarget extends Target {
   name: string;
 }
 
-interface Found {
-  userId: string;
-  email: string;
-  publicKey: string;
-  publicKeyFingerprint: string;
-}
-
-type GovernedReply = Governed & { parentKid: string; existing: { id: string; keyVersion: number } | null; templates: { templateId: string; definitionCt: string }[] };
+type Found = Recipient;
 
 const EXPIRY: [string, string][] = [
   ["", "Never"],
@@ -42,7 +23,7 @@ const EXPIRY: [string, string][] = [
   ["7d", "In 7 days"],
   ["custom", "On a date…"],
 ];
-function expiryFrom(choice: string, date: string): string | undefined {
+export function expiryFrom(choice: string, date: string): string | undefined {
   const now = Date.now();
   if (choice === "1h") return new Date(now + 3600_000).toISOString();
   if (choice === "1d") return new Date(now + 86_400_000).toISOString();
@@ -83,36 +64,13 @@ export function ShareDialog({ vault, data, target, onClose, onChanged }: { vault
     }
   }
 
-  const governed = () => api<GovernedReply>("GET", `/vaults/${vault.id}/governed?scopeType=${target.scopeType}&scopeId=${target.scopeId}`);
-  const parentKey = (kid: string) => {
-    const k = data.ring.get(kid);
-    if (!k) throw new Error("The key above this " + what + " is not available here");
-    return k;
-  };
-
-  /** Templates the recipients need to show the fields of items here (they cannot read the vault's own copies). */
-  function templateIds(): string[] {
-    const ids = new Set<string>();
-    if (target.scopeType === "ITEM") {
-      const t = data.items.get(target.scopeId)?.templateId;
-      if (t) ids.add(t);
-    } else {
-      const inside = subtreeIds(data.folders, target.scopeId);
-      for (const i of data.items.values()) if (i.folderId && inside.has(i.folderId) && i.templateId) ids.add(i.templateId);
-      for (const f of data.folders.values()) if (inside.has(f.id) && f.templateId) ids.add(f.templateId);
-      const eff = effectiveTemplateId(data.folders, vault.templateId, target.scopeId);
-      if (eff) ids.add(eff);
-    }
-    return [...ids].filter((id) => data.templates.has(id));
-  }
-
   async function lookup(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const email = String(new FormData(e.currentTarget).get("email") ?? "").trim();
     setError(null);
     setNote(null);
     try {
-      setFound(await api<Found>("GET", `/users/lookup?email=${encodeURIComponent(email)}`));
+      setFound(await lookupRecipient(email));
     } catch (err) {
       setFound(null);
       setError(err instanceof ApiError && err.status === 404 ? "No colleague with that address." : msg(err));
@@ -122,33 +80,9 @@ export function ShareDialog({ vault, data, target, onClose, onChanged }: { vault
   const share = (who: Found) =>
     run(async () => {
       const expiresAt = expiryFrom(expiry, date);
-      if (scope) {
-        const kid = scopeKid(scope.id, scope.keyVersion);
-        const key = data.ring.get(kid);
-        if (!key) throw new Error("The key of this share is not available here");
-        await api("POST", `/scopes/${scope.id}/members`, {
-          userId: who.userId,
-          envelope: await sealScopeKeyFor(scope.id, scope.keyVersion, key, fromB64u(who.publicKey)),
-          publicKeyFingerprint: who.publicKeyFingerprint,
-          level,
-          ...(expiresAt ? { expiresAt } : {}),
-        });
-        return;
-      }
-      // First share: a new key for this folder or item, and everything inside moved under it.
-      const g = await governed();
-      const id = crypto.randomUUID();
-      const key = newScopeKey();
-      const kid = scopeKid(id, 1);
-      await api("POST", `/vaults/${vault.id}/scopes`, {
-        id,
-        scopeType: target.scopeType,
-        scopeId: target.scopeId,
-        parentWrap: await wrapScopeKey(parentKey(g.parentKid), g.parentKid, id, 1, key),
-        rewrap: await rewrapGoverned(data.ring, g, key, kid),
-        templates: await Promise.all(templateIds().map(async (t) => ({ templateId: t, definitionCt: await encryptScopeTemplate(key, id, 1, t, data.templates.get(t)!.def) }))),
-        recipients: [{ userId: who.userId, envelope: await sealScopeKeyFor(id, 1, key, fromB64u(who.publicKey)), publicKeyFingerprint: who.publicKeyFingerprint, level, ...(expiresAt ? { expiresAt } : {}) }],
-      });
+      // Already shared: the key sealed to one more person. First share: a new key, everything inside moved under it.
+      if (scope) await addToScope(data, scope, who, level, expiresAt);
+      else await shareFirst(vault, data, target, [{ who, level, expiresAt }]);
     }, `Shared with ${who.email}.`).then(() => setFound(null));
 
   const change = (userId: string, patch: { level?: "read" | "edit"; expiresAt?: string | null }) => run(() => api("PATCH", `/scopes/${scope!.id}/members/${userId}`, patch), "Saved.");
@@ -159,41 +93,14 @@ export function ShareDialog({ vault, data, target, onClose, onChanged }: { vault
     if (!(await confirm({ title: `Remove ${email}?`, message: "They lose access at once. What they already saw cannot be taken back; anything new is protected by a fresh key.", confirmLabel: "Remove", destructive: true }))) return;
     const last = scope.members.every((m) => m.userId === userId);
     await run(async () => {
-      await api("DELETE", `/scopes/${scope.id}/members/${userId}`);
-      const g = await governed();
-      if (last) {
-        // Nobody else has it: stop sharing altogether, everything goes back under the vault's key.
-        await api("DELETE", `/scopes/${scope.id}`, { rewrap: await rewrapGoverned(data.ring, g, parentKey(g.parentKid), g.parentKid) });
-        return;
-      }
-      const v = scope.keyVersion + 1;
-      const key = newScopeKey();
-      const kid = scopeKid(scope.id, v);
-      const remaining = scope.members.filter((m) => m.userId !== userId);
-      const envelopes = await Promise.all(
-        remaining.map(async (m) => {
-          const who = await api<Found>("GET", `/users/lookup?email=${encodeURIComponent(m.email)}`);
-          return { userId: m.userId, envelope: await sealScopeKeyFor(scope.id, v, key, fromB64u(who.publicKey)) };
-        }),
-      );
-      const templates = await Promise.all(g.templates.map(async (t) => ({ templateId: t.templateId, definitionCt: await encryptScopeTemplate(key, scope.id, v, t.templateId, await decryptScopeTemplate(data.ring, scope.id, t.templateId, t.definitionCt)) })));
-      await api("POST", `/scopes/${scope.id}/rotate`, {
-        newKeyVersion: v,
-        parentWrap: await wrapScopeKey(parentKey(g.parentKid), g.parentKid, scope.id, v, key),
-        envelopes,
-        rewrap: await rewrapGoverned(data.ring, g, key, kid),
-        templates,
-      });
+      await removeFromScope(vault, data, scope, userId);
     }, last ? `${email} was removed; the ${what} is no longer shared.` : `${email} was removed and the ${what}'s key was replaced.`);
   }
 
   async function stop() {
     if (!scope) return;
     if (!(await confirm({ title: `Stop sharing "${target.name}"?`, message: "Everyone loses access at once. Everything inside goes back under your vault's key.", confirmLabel: "Stop sharing", destructive: true }))) return;
-    await run(async () => {
-      const g = await governed();
-      await api("DELETE", `/scopes/${scope.id}`, { rewrap: await rewrapGoverned(data.ring, g, parentKey(g.parentKid), g.parentKid) });
-    });
+    await run(() => stopSharing(vault, data, scope));
     onClose();
   }
 

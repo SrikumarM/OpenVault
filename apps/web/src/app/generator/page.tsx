@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { StrengthMeter } from "@/components/strength-meter";
 import { Button, PageHeader, copySecret } from "@/components/ui";
-import { GENERATOR_DEFAULTS, loadGenerator, makeSecret, saveGenerator, type GeneratorSettings } from "../vault/password-field";
+import { GENERATOR_DEFAULTS, fitLength, loadGenerator, makeSecret, maxLength, saveGenerator, type GeneratorSettings } from "../vault/password-field";
 import { useSession } from "@/lib/session";
 
 const CLASSES = [
@@ -16,14 +16,22 @@ const CLASSES = [
   ["digits", "Digits", "0–9"],
   ["symbols", "Symbols", "!@#$…"],
   ["excludeAmbiguous", "No look-alikes", "skip 0 O 1 l I"],
+  ["unique", "No repeats", "each character once"],
 ] as const;
+
+/** What the page shows: the secret, or why the options cannot make one. */
+type Out = { value: string; bits: number; error?: string };
+const made = (s: GeneratorSettings): Out => {
+  const r = makeSecret(s);
+  return r.error !== undefined ? { value: "", bits: 0, error: r.error } : r;
+};
 
 /** A password and passphrase generator on its own page. Nothing here is saved or sent anywhere. */
 export default function GeneratorPage() {
   const router = useRouter();
   const { status } = useSession();
   const [s, setS] = useState<GeneratorSettings>(GENERATOR_DEFAULTS);
-  const [out, setOut] = useState<{ value: string; bits: number }>({ value: "", bits: 0 });
+  const [out, setOut] = useState<Out>({ value: "", bits: 0 });
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -32,13 +40,13 @@ export default function GeneratorPage() {
   useEffect(() => {
     const loaded = loadGenerator();
     setS(loaded);
-    setOut(makeSecret(loaded));
+    setOut(made(loaded));
   }, []);
 
   const change = useCallback((next: GeneratorSettings) => {
     setS(next);
     saveGenerator(next);
-    setOut(makeSecret(next));
+    setOut(made(next));
     setCopied(false);
   }, []);
 
@@ -50,11 +58,11 @@ export default function GeneratorPage() {
     <AppShell>
       <PageHeader title="Password generator" subtitle="Made in your browser with a secure random source. Your choices are remembered on this device only." />
 
-      <section className="overflow-hidden rounded-2xl border border-line bg-panel shadow-card">
+      <section className="overflow-hidden surface">
         <div className="space-y-3 border-b border-line bg-brand-soft p-5">
           <div className="flex items-center gap-2 rounded-xl border border-line bg-panel p-2 pl-4 shadow-sm">
             <output aria-label="Generated secret" aria-live="polite" className="min-w-0 flex-1 break-all py-2 font-mono text-lg tracking-wide">
-              {out.value}
+              {out.error ? <span className="text-sm text-danger">{out.error}</span> : out.value}
             </output>
             <button
               type="button"
@@ -104,7 +112,7 @@ export default function GeneratorPage() {
                 <span className="mb-2 flex items-center justify-between text-sm font-medium">
                   Length <span className="rounded-md bg-raised px-2 py-0.5 font-mono text-xs">{p.length}</span>
                 </span>
-                <input type="range" min={8} max={64} value={p.length} aria-label="Length" onChange={(e) => change({ ...s, password: { ...p, length: Number(e.target.value) } })} className="w-full accent-brand" />
+                <input type="range" min={8} max={maxLength(p)} value={p.length} aria-label="Length" onChange={(e) => change({ ...s, password: { ...p, length: Number(e.target.value) } })} className="w-full accent-brand" />
               </label>
               <div className="grid gap-2 sm:grid-cols-2">
                 {CLASSES.map(([k, title, sample]) => (
@@ -114,7 +122,8 @@ export default function GeneratorPage() {
                       className="h-4 w-4 accent-brand"
                       checked={p[k]}
                       onChange={(e) => {
-                        const np = { ...p, [k]: e.target.checked };
+                        // fewer characters to choose from can shorten the longest possible password
+                        const np = fitLength({ ...p, [k]: e.target.checked });
                         if (!np.lower && !np.upper && !np.digits && !np.symbols) return; // keep at least one class
                         change({ ...s, password: np });
                       }}

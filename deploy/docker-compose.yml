@@ -1,0 +1,118 @@
+# Whole application in one stack: PostgreSQL, Redis, API and web UI.
+#
+# Only the web UI publishes a port on the host (PM_WEB_PORT, default 8090). The browser talks to the web container,
+# which forwards /api to the API over the private network. PostgreSQL, Redis and the API publish nothing: they are on
+# an internal network that has no route to the host or the internet.
+#
+#   cd deploy
+#   cp .env.example .env        # then fill in the secrets
+#   docker compose up -d --build
+#   open http://localhost:8090  (or PM_PUBLIC_URL)
+#
+# The browser needs a secure context for the encryption to run: use http://localhost on this machine, or put HTTPS in
+# front (see docker-compose.proxy.yml) for other machines.
+name: pm
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set in .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    <<: *hardening
+    image: redis:7-alpine
+    # Only ephemeral data (rate limits, sign-in challenges): no persistence.
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set in .env}", "--save", "", "--appendonly", "no"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set in .env}
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: api
+    image: pm-api:latest
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      WEB_ORIGIN: ${PM_PUBLIC_URL:-http://localhost:8090}
+      AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:?set in .env}
+      SETUP_TOKEN: ${SETUP_TOKEN:?set in .env}
+      # Requests arrive through the web container, one hop.
+      TRUST_PROXY_HOPS: "1"
+      AUDIT_FORWARD_URL: ${AUDIT_FORWARD_URL:-}
+      AUDIT_FORWARD_SECRET: ${AUDIT_FORWARD_SECRET:-}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+      SMTP_URL: ${SMTP_URL:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      # Everyone must set up an authenticator app (at sign-up, or at the next sign-in for people without one).
+      MFA_REQUIRED: ${MFA_REQUIRED:-true}
+      MAX_VAULTS_PER_USER: ${MAX_VAULTS_PER_USER:-50}
+      ITEM_HISTORY_MAX: ${ITEM_HISTORY_MAX:-10}
+      TRASH_RETENTION_DAYS: ${TRASH_RETENTION_DAYS:-30}
+      SESSION_IDLE_TIMEOUT_MINUTES: ${SESSION_IDLE_TIMEOUT_MINUTES:-60}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    # backend: database, cache and the web UI. egress: outbound only (email, SIEM forwarding); nothing is published.
+    networks: [backend, egress]
+    cap_drop: [ALL]
+
+  web:
+    <<: *hardening
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: web
+      args:
+        API_ORIGIN: http://api:4000
+    image: pm-web:latest
+    environment:
+      API_ORIGIN: http://api:4000
+    depends_on:
+      api: { condition: service_healthy }
+    # The one published port. Bind to 127.0.0.1 by default so only this machine can reach it over plain HTTP;
+    # set PM_BIND=0.0.0.0 only behind HTTPS.
+    ports:
+      - "${PM_BIND:-127.0.0.1}:${PM_WEB_PORT:-8090}:3000"
+    networks: [backend, edge]
+    cap_drop: [ALL]
+
+volumes:
+  pg_data:
+    # Reuses the database volume of the earlier db stack, so existing accounts and vaults carry over.
+    name: ${PM_PG_VOLUME:-pm-db_pg_data}
+
+networks:
+  # No route to the host or the internet: only the containers on it can talk to each other.
+  backend:
+    internal: true
+  # Outbound access for the API only (it publishes nothing).
+  egress: {}
+  # Where the web UI's published port lives.
+  edge: {}

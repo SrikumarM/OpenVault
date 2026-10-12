@@ -8,53 +8,79 @@
  * favorites. Values are "r g b" so Tailwind can add opacity.
  */
 :root {
-  --bg: 242 244 246; /* fog */
+  --bg: 238 241 245; /* porcelain canvas */
   --panel: 255 255 255;
-  --raised: 247 248 250;
-  --line: 221 226 231; /* rule */
-  --ink: 23 33 43;
-  --muted: 88 101 114;
+  --raised: 244 246 249; /* filled inputs, hover rows */
+  --line: 226 231 237;
+  --ink: 20 27 34;
+  --muted: 96 108 121;
   --brand: 14 122 95; /* vault green */
-  --brand-2: 10 98 76;
-  --brand-soft: 229 242 237;
+  --brand-2: 9 99 77;
+  --brand-soft: 226 243 236;
   --on-brand: 255 255 255;
   --fuchsia: 14 122 95;
   --accent: 47 111 178;
-  --danger: 185 58 43;
-  --danger-soft: 250 234 231;
-  --ok: 30 120 78;
-  --ok-soft: 226 242 232;
-  --warn: 158 114 30; /* brass, darkened for text contrast */
-  --brass: 180 134 44;
-  --warn-soft: 248 240 222;
-  --info: 47 111 178;
-  --info-soft: 230 238 248;
-  --shadow: 23 33 43;
+  --danger: 190 56 42;
+  --danger-soft: 252 235 232;
+  --ok: 26 122 80;
+  --ok-soft: 224 243 232;
+  --warn: 150 108 26; /* brass, darkened for text contrast */
+  --brass: 184 138 46;
+  --warn-soft: 250 242 223;
+  --info: 45 108 176;
+  --info-soft: 229 238 249;
+  --shadow: 20 30 44;
+  /* The rail: an ink-blue island on the canvas (in both themes), where vaults sit as cards. */
+  --rail: 17 24 33;
+  --rail-2: 27 36 48; /* cards and hover */
+  --rail-3: 38 50 64; /* active */
+  --rail-ink: 236 241 246;
+  --rail-muted: 150 163 178;
+  --rail-line: 44 56 71;
+  /* Vault tints: identity only, never status. */
+  --tint-slate: 91 107 122;
+  --tint-teal: 47 127 134;
+  --tint-moss: 94 125 58;
+  --tint-ochre: 154 116 32;
+  --tint-plum: 122 78 126;
+  --tint-rust: 160 81 58;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: 15 21 27;
-    --panel: 22 30 38;
-    --raised: 28 37 46;
-    --line: 39 52 63;
-    --ink: 230 236 241;
-    --muted: 150 164 177;
-    --brand: 60 195 154;
-    --brand-2: 43 168 130;
-    --brand-soft: 20 50 43;
-    --on-brand: 10 22 18;
-    --fuchsia: 60 195 154;
+    --bg: 11 15 20;
+    --panel: 19 25 33;
+    --raised: 26 34 44;
+    --line: 36 47 59;
+    --ink: 232 237 242;
+    --muted: 148 161 175;
+    --brand: 70 204 162;
+    --brand-2: 52 180 141;
+    --brand-soft: 20 52 44;
+    --on-brand: 6 22 17;
+    --fuchsia: 70 204 162;
     --accent: 120 166 222;
-    --danger: 236 120 104;
-    --danger-soft: 62 28 24;
-    --ok: 88 204 146;
+    --danger: 240 124 108;
+    --danger-soft: 64 28 24;
+    --ok: 92 208 150;
     --ok-soft: 18 46 33;
-    --warn: 216 174 87;
-    --brass: 216 174 87;
+    --warn: 220 178 90;
+    --brass: 220 178 90;
     --warn-soft: 56 45 20;
-    --info: 120 166 222;
+    --info: 124 170 226;
     --info-soft: 22 36 54;
     --shadow: 0 0 0;
+    --rail: 15 20 27;
+    --rail-2: 24 32 42;
+    --rail-3: 34 45 58;
+    --rail-ink: 232 237 242;
+    --rail-muted: 138 152 167;
+    --rail-line: 34 44 56;
+    --tint-slate: 138 155 170;
+    --tint-teal: 92 177 184;
+    --tint-moss: 140 176 100;
+    --tint-ochre: 205 163 76;
+    --tint-plum: 175 128 179;
+    --tint-rust: 211 128 102;
   }
 }
 
@@ -64,6 +90,37 @@ html {
 body {
   @apply bg-bg font-sans text-ink antialiased;
   font-feature-settings: "ss01", "tnum" 0;
+}
+h1,
+h2,
+h3 {
+  letter-spacing: -0.018em;
+}
+
+@layer components {
+  /* A quiet scrollbar for the rail, so the deck of vault cards does not get a bright track. */
+  /* A faint dot grid across the top of the canvas that fades out: texture, not decoration in the reading area. */
+  .canvas-texture::before {
+    content: "";
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: 360px;
+    pointer-events: none;
+    z-index: -1;
+    background:
+      radial-gradient(50% 90% at 72% 0%, rgb(var(--brand) / 0.08), transparent 70%),
+      radial-gradient(rgb(var(--ink) / 0.075) 1px, transparent 1.3px) 0 0 / 22px 22px;
+    -webkit-mask-image: linear-gradient(to bottom, #000 30%, transparent);
+    mask-image: linear-gradient(to bottom, #000 30%, transparent);
+  }
+  .rail-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--rail-3)) transparent;
+  }
+  /* A surface on the canvas: lifted by shadow, outlined by a ring so it holds its edge in dark mode too. */
+  .surface {
+    @apply rounded-2xl bg-panel shadow-card ring-1 ring-line/70;
+  }
 }
 :focus-visible {
   @apply outline outline-2 outline-offset-2 outline-brand;

@@ -78,7 +78,7 @@ describe("item templates", () => {
     await as(alice).write("post", `/vaults/${vault}/templates`).send({ id: t.id, definitionCt: rnd(80) }).expect(409); // id is taken
   });
 
-  it("templates travel in the change feed, ciphertext only, and a read-only member can see but not manage them", async () => {
+  it("templates travel in the change feed, ciphertext only, and a member without template rights cannot manage them", async () => {
     const alice = await userSession("alice@example.com");
     const bob = await userSession("bob@example.com");
     const vault = await newVault(alice);
@@ -93,27 +93,31 @@ describe("item templates", () => {
     expect(feed.templates).toEqual([expect.objectContaining({ id: t.id, definitionCt: t.definitionCt, revision: 1, deleted: false })]);
     expect((await as(bob).get("/vaults").expect(200)).body.vaults[0].templateId).toBe(t.id);
 
-    await as(bob).write("post", `/vaults/${vault}/templates`).send({ id: randomUUID(), definitionCt: rnd(80) }).expect(403);
+    // adding items lets him store the copy of a library template the new item needs, nothing more
+    await as(bob).write("post", `/vaults/${vault}/templates`).send({ id: randomUUID(), definitionCt: rnd(80) }).expect(201);
     await as(bob).write("put", `/templates/${t.id}`).send({ baseRevision: 1, definitionCt: rnd(80) }).expect(403);
     await as(bob).write("put", `/vaults/${vault}/template`).send({ templateId: null }).expect(403);
     // he can add an item that follows the vault's template
     await as(bob).write("post", `/vaults/${vault}/items`).send(itemBody({ templateId: t.id })).expect(201);
   });
 
-  it("an item must use the template that applies where it is created", async () => {
+  it("an item may use any live template of its own vault, or none; never another vault's", async () => {
     const alice = await userSession("alice@example.com");
     const vault = await newVault(alice);
+    const bob = await userSession("bob@example.com");
     const plain = await newFolder(alice, vault);
     const t = await newTemplate(alice, vault);
     const other = await newTemplate(alice, vault);
+    const foreign = await newTemplate(bob, await newVault(bob));
     await assignVault(alice, vault, t.id).expect(200);
 
-    expect(code(await as(alice).write("post", `/vaults/${vault}/items`).send(itemBody()).expect(409))).toBe("TEMPLATE_MISMATCH"); // no template given
-    expect(code(await as(alice).write("post", `/vaults/${vault}/items`).send(itemBody({ templateId: other.id })).expect(409))).toBe("TEMPLATE_MISMATCH");
-    const ok = await newItem(alice, vault, { templateId: t.id });
+    // the vault's default is only what the app offers first
+    await newItem(alice, vault);
+    await newItem(alice, vault, { templateId: other.id });
+    const ok = await newItem(alice, vault, { folderId: plain, templateId: t.id });
     expect(ok.templateId).toBe(t.id);
-    // a folder without its own template inherits the vault's
-    await newItem(alice, vault, { folderId: plain, templateId: t.id });
+    expect(code(await as(alice).write("post", `/vaults/${vault}/items`).send(itemBody({ templateId: foreign.id })).expect(404))).toBe("TEMPLATE_NOT_FOUND");
+    expect(code(await as(alice).write("post", `/vaults/${vault}/items`).send(itemBody({ templateId: randomUUID() })).expect(404))).toBe("TEMPLATE_NOT_FOUND");
 
     // the template of an item cannot be changed afterwards (the update schema has no such field)
     await as(alice).write("put", `/items/${ok.id}`).send({ baseRevision: 1, wrappedDek: rnd(60), payloadCt: rnd(120), keyVersion: 1, templateId: other.id }).expect(400);
@@ -123,7 +127,6 @@ describe("item templates", () => {
     const alice = await userSession("alice@example.com");
     const vault = await newVault(alice);
     const t = await newTemplate(alice, vault);
-    await assignVault(alice, vault, t.id).expect(200);
     const item = await newItem(alice, vault, { templateId: t.id });
 
     expect(code(await as(alice).write("put", `/templates/${t.id}`).send({ baseRevision: 1, definitionCt: rnd(90) }).expect(409))).toBe("TEMPLATE_IN_USE");
@@ -138,89 +141,43 @@ describe("item templates", () => {
     await as(alice).write("put", `/templates/${t.id}`).send({ baseRevision: 1, definitionCt: rnd(90) }).expect(200);
   });
 
-  it("the template of a vault can change only while the vault is empty", async () => {
+  it("the default template of a vault or folder can change at any time; items keep theirs", async () => {
     const alice = await userSession("alice@example.com");
     const vault = await newVault(alice);
     const a = await newTemplate(alice, vault);
     const b = await newTemplate(alice, vault);
+    const folder = await newFolder(alice, vault);
     await assignVault(alice, vault, a.id).expect(200);
-    await assignVault(alice, vault, b.id).expect(200); // still empty
+    await assignFolder(alice, folder, a.id).expect(200);
+    const item = await newItem(alice, vault, { folderId: folder, templateId: a.id });
+
+    await assignVault(alice, vault, b.id).expect(200);
+    await assignFolder(alice, folder, b.id).expect(200);
+    await assignFolder(alice, folder, null).expect(200);
     await assignVault(alice, vault, randomUUID()).expect(404);
-
-    const item = await newItem(alice, vault, { templateId: b.id });
-    expect(code(await assignVault(alice, vault, a.id).expect(409))).toBe("TEMPLATE_LOCKED");
-    expect(code(await assignVault(alice, vault, null).expect(409))).toBe("TEMPLATE_LOCKED");
-
-    await as(alice).write("delete", `/items/${item.id}`).send({ baseRevision: 1 }).expect(200);
-    await assignVault(alice, vault, null).expect(409); // the bin still counts
-    await as(alice).write("delete", `/vaults/${vault}/trash`).expect(200);
-    await assignVault(alice, vault, null).expect(200);
-    // after clearing, items without a template are fine again
-    await newItem(alice, vault);
+    const feed = (await as(alice).get(`/vaults/${vault}/changes?cursor=0&limit=50`).expect(200)).body;
+    expect(feed.items.find((i: { id: string }) => i.id === item.id)).toMatchObject({ templateId: a.id });
   });
 
-  it("folders inherit, can override, and lock their template once the subtree has items", async () => {
-    const alice = await userSession("alice@example.com");
-    const vault = await newVault(alice);
-    const a = await newTemplate(alice, vault);
-    const b = await newTemplate(alice, vault);
-    const parent = await newFolder(alice, vault);
-    const child = await newFolder(alice, vault, parent);
-    const grand = await newFolder(alice, vault, child);
-
-    await assignFolder(alice, parent, a.id).expect(200);
-    await newItem(alice, vault, { folderId: grand, templateId: a.id }); // inherited through two levels
-    expect(code(await as(alice).write("post", `/vaults/${vault}/items`).send(itemBody({ folderId: grand })).expect(409))).toBe("TEMPLATE_MISMATCH");
-
-    // the subtree now holds an item, so neither the parent nor the child can change
-    expect(code(await assignFolder(alice, parent, b.id).expect(409))).toBe("TEMPLATE_LOCKED");
-    expect(code(await assignFolder(alice, child, b.id).expect(409))).toBe("TEMPLATE_LOCKED");
-
-    // a sibling folder is independent
-    const sibling = await newFolder(alice, vault);
-    await assignFolder(alice, sibling, b.id).expect(200);
-    await newItem(alice, vault, { folderId: sibling, templateId: b.id });
-    // and a child with its own template overrides its parent
-    const nested = await newFolder(alice, vault, sibling);
-    await assignFolder(alice, nested, a.id).expect(200);
-    await newItem(alice, vault, { folderId: nested, templateId: a.id });
-  });
-
-  it("an item moves only to a place that uses the same template", async () => {
+  it("items and folders move freely, whatever the defaults, and restore anywhere", async () => {
     const alice = await userSession("alice@example.com");
     const vault = await newVault(alice);
     const a = await newTemplate(alice, vault);
     const b = await newTemplate(alice, vault);
     const fa = await newFolder(alice, vault);
-    const fa2 = await newFolder(alice, vault);
     const fb = await newFolder(alice, vault);
     await assignFolder(alice, fa, a.id).expect(200);
-    await assignFolder(alice, fa2, a.id).expect(200);
     await assignFolder(alice, fb, b.id).expect(200);
-    const item = await newItem(alice, vault, { folderId: fa, templateId: a.id });
+    const inner = await newFolder(alice, vault, fa);
+    const item = await newItem(alice, vault, { folderId: inner, templateId: a.id });
 
     const body = (folderId: string | null) => ({ baseRevision: 1, wrappedDek: rnd(60), payloadCt: rnd(120), keyVersion: 1, folderId });
-    expect(code(await as(alice).write("put", `/items/${item.id}`).send(body(fb)).expect(409))).toBe("TEMPLATE_MISMATCH");
-    expect(code(await as(alice).write("put", `/items/${item.id}`).send(body(null)).expect(409))).toBe("TEMPLATE_MISMATCH"); // vault root has none
-    await as(alice).write("put", `/items/${item.id}`).send(body(fa2)).expect(200);
-  });
+    await as(alice).write("put", `/items/${item.id}`).send(body(fb)).expect(200);
+    await as(alice).write("put", `/folders/${inner}`).send({ baseRevision: 1, parentId: fb, nameCt: rnd(30) }).expect(200);
 
-  it("moving a folder that holds items cannot change which template they use", async () => {
-    const alice = await userSession("alice@example.com");
-    const vault = await newVault(alice);
-    const a = await newTemplate(alice, vault);
-    const b = await newTemplate(alice, vault);
-    const ra = await newFolder(alice, vault);
-    const rb = await newFolder(alice, vault);
-    await assignFolder(alice, ra, a.id).expect(200);
-    await assignFolder(alice, rb, b.id).expect(200);
-    const inner = await newFolder(alice, vault, ra); // inherits a
-    const empty = await newFolder(alice, vault, ra);
-    await newItem(alice, vault, { folderId: inner, templateId: a.id });
-
-    const move = (id: string, parentId: string | null) => as(alice).write("put", `/folders/${id}`).send({ baseRevision: 1, parentId, nameCt: rnd(30) });
-    expect(code(await move(inner, rb).expect(409))).toBe("TEMPLATE_MISMATCH");
-    await move(empty, rb).expect(200); // nothing inside, so nothing changes
+    await as(alice).write("delete", `/items/${item.id}`).send({ baseRevision: 2 }).expect(200);
+    const back = (await as(alice).write("post", `/items/${item.id}/restore`).send({ folderId: null }).expect(200)).body;
+    expect(back).toMatchObject({ folderId: null, templateId: a.id, deleted: false });
   });
 
   it("deleting an unused template releases the vault and folders that pointed at it", async () => {
@@ -235,29 +192,6 @@ describe("item templates", () => {
     expect((await as(alice).get("/vaults").expect(200)).body.vaults[0].templateId).toBeNull();
     const feed = (await as(alice).get(`/vaults/${vault}/changes?cursor=0&limit=50`).expect(200)).body;
     expect(feed.folders.find((f: { id: string }) => f.id === folder)).toMatchObject({ templateId: null });
-    await newItem(alice, vault); // no template applies any more
-  });
-
-  it("restoring from the bin respects the template of the destination", async () => {
-    const alice = await userSession("alice@example.com");
-    const vault = await newVault(alice);
-    const a = await newTemplate(alice, vault);
-    const origin = await newFolder(alice, vault);
-    const sameKind = await newFolder(alice, vault);
-    const plain = await newFolder(alice, vault);
-    await assignFolder(alice, origin, a.id).expect(200);
-    await assignFolder(alice, sameKind, a.id).expect(200);
-    const item = await newItem(alice, vault, { folderId: origin, templateId: a.id });
-
-    await as(alice).write("delete", `/items/${item.id}`).send({ baseRevision: 1 }).expect(200);
-    // the original folder is still there, so a plain restore works... unless we send it somewhere else with another template
-    expect(code(await as(alice).write("post", `/items/${item.id}/restore`).send({ folderId: plain }).expect(409))).toBe("TEMPLATE_MISMATCH");
-    // lose the original folder: restoring to the root now means a different template
-    await as(alice).write("delete", `/folders/${origin}`).send({ baseRevision: 1 }).expect(200);
-    await as(alice).write("delete", `/folders/${origin}/purge`).expect(200);
-    expect(code(await as(alice).write("post", `/items/${item.id}/restore`).send({}).expect(409))).toBe("TEMPLATE_MISMATCH");
-    const back = (await as(alice).write("post", `/items/${item.id}/restore`).send({ folderId: sameKind }).expect(200)).body;
-    expect(back).toMatchObject({ folderId: sameKind, templateId: a.id, deleted: false });
   });
 
   it("key rotation must carry every live template", async () => {

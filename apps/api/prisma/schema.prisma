@@ -28,10 +28,10 @@ enum InvitationKind {
 
 model InstanceSettings {
   // Audit housekeeping. Purged events are replaced by an anchor so the hash chain still verifies.
-  auditRetentionDays Int?
-  auditAnchorSeq     BigInt  @default(0)
-  auditAnchorHash    String?
-  auditForwardedSeq  BigInt  @default(0)
+  auditRetentionDays  Int?
+  auditAnchorSeq      BigInt   @default(0)
+  auditAnchorHash     String?
+  auditForwardedSeq   BigInt   @default(0)
   id                  Int      @id @default(1)
   setupCompleted      Boolean  @default(false)
   registrationMethods String[] @default(["invite"])
@@ -69,14 +69,16 @@ model User {
 
   permVersion Int @default(0) // bump to invalidate cached authz decisions
 
-  sessions    Session[]
-  devices     Device[]
-  memberships Membership[]
-  envelopes   KeyEnvelope[]
-  scopeEnvelopes ScopeEnvelope[]
-  grants      Grant[]
-  notifications Notification[]
-  passkeys    WebAuthnCredential[]
+  sessions          Session[]
+  devices           Device[]
+  memberships       Membership[]
+  envelopes         KeyEnvelope[]
+  scopeEnvelopes    ScopeEnvelope[]
+  grants            Grant[]
+  notifications     Notification[]
+  passkeys          WebAuthnCredential[]
+  temporaryPassword TemporaryPassword?
+  shareRules        ShareRule[]
 }
 
 model Session {
@@ -91,11 +93,17 @@ model Session {
   expiresAt  DateTime
   stepUpAt   DateTime?
   revokedAt  DateTime?
+  // Why it ended (signed_out, admin, suspended, idle, password_changed, recovered, ended_by_you), told to whoever still
+  // holds its cookie so the sign-in screen can say what happened.
+  endReason  String?
   // Shown in the session list so people can recognise and end sessions they do not know.
   userAgent  String?
   ip         String?
 
   @@index([userId])
+  // Who is online now and who signed in today, for the organization overview.
+  @@index([lastSeenAt])
+  @@index([createdAt])
 }
 
 model Device {
@@ -110,27 +118,28 @@ model Device {
 }
 
 model Organization {
-  id          String       @id @default(uuid())
-  createdAt   DateTime     @default(now())
-  nameCt      Bytes // encrypted name
+  id                String       @id @default(uuid())
+  createdAt         DateTime     @default(now())
+  nameCt            Bytes // encrypted name
   // Optional recovery escrow (opt-in). Only the public half is stored; the private Escrow Key is held offline.
   escrowPublicKey   Bytes?
   escrowFingerprint String?
   escrowEnabledAt   DateTime?
-  memberships Membership[]
-  vaults      Vault[]
-  roles       Role[]
-  teams       Team[]
+  memberships       Membership[]
+  vaults            Vault[]
+  roles             Role[]
+  teams             Team[]
+  icons             OrgIcon[]
 }
 
 model Membership {
-  id          String       @id @default(uuid())
-  orgId       String
-  org         Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  userId      String
-  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  isOwner     Boolean      @default(false)
-  suspendedAt DateTime?
+  id               String       @id @default(uuid())
+  orgId            String
+  org              Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  userId           String
+  user             User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  isOwner          Boolean      @default(false)
+  suspendedAt      DateTime?
   // The member's Account Key sealed to the org Escrow Key. Present only if the member chose to enrol.
   escrowEnvelope   Bytes?
   escrowEnrolledAt DateTime?
@@ -150,16 +159,19 @@ model Team {
 // A named set of organization-level permissions. System roles (admin, auditor, member) are kept in step with the code at
 // startup and cannot be edited; custom roles are made by administrators. Roles never carry access to vault contents.
 model Role {
-  id          String           @id @default(uuid())
-  orgId       String
-  org         Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  name        String
-  key         String?
-  description String?
-  system      Boolean          @default(false)
-  createdAt   DateTime         @default(now())
-  permissions RolePermission[]
-  members     MemberRole[]
+  id                String           @id @default(uuid())
+  orgId             String
+  org               Organization     @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name              String
+  key               String?
+  description       String?
+  system            Boolean          @default(false)
+  /// Self-service permissions the code has already put into this built-in role once. One an organization took out
+  /// stays out; one added to the code later is put in once.
+  seededPermissions String[]         @default([])
+  createdAt         DateTime         @default(now())
+  permissions       RolePermission[]
+  members           MemberRole[]
 
   @@unique([orgId, name])
   @@unique([orgId, key])
@@ -239,23 +251,34 @@ model Grant {
   @@index([scopeType, scopeId])
 }
 
+// STANDARD vaults hold items. A LIBRARY vault holds only templates: one per person (ownerId set) and one per
+// organization (orgId set, no owner), whose key is sealed to every member of the organization.
+enum VaultKind {
+  STANDARD
+  LIBRARY
+}
+
 model Vault {
-  id        String        @id @default(uuid())
-  orgId     String?
-  org       Organization? @relation(fields: [orgId], references: [id])
-  ownerId   String?
-  createdAt DateTime      @default(now())
-  revision  Int           @default(0) // change counter: bumped by every write, used as the sync cursor
-  metaCt    Bytes // encrypted name/description
-  folders   Folder[]
-  items     Item[]
+  id           String        @id @default(uuid())
+  kind         VaultKind     @default(STANDARD)
+  orgId        String?
+  org          Organization? @relation(fields: [orgId], references: [id])
+  ownerId      String?
+  createdAt    DateTime      @default(now())
+  revision     Int           @default(0) // change counter: bumped by every write, used as the sync cursor
+  metaCt       Bytes // encrypted name/description
+  folders      Folder[]
+  items        Item[]
   itemVersions ItemVersion[]
-  templates Template[]
-  // Template used by items that are not in a folder with its own template. Only an empty vault may change it.
-  templateId String?
-  envelopes KeyEnvelope[]
-  attachments Attachment[]
-  scopeKeys ScopeKey[]
+  templates    Template[]
+  // Template offered first for new items that are not in a folder with a default of its own.
+  templateId   String?
+  envelopes    KeyEnvelope[]
+  attachments  Attachment[]
+  scopeKeys    ScopeKey[]
+  shareRules   ShareRule[]
+
+  @@index([ownerId])
 }
 
 // Vault key encrypted to one member's public key.
@@ -281,15 +304,15 @@ enum ScopeType {
 // names) and is wrapped by its parent: the nearest shared folder above it, or the vault key (the header of
 // `parentWrap` names which). Recipients get it sealed to their public key in ScopeEnvelope; they cannot open the rest.
 model ScopeKey {
-  id         String        @id
+  id         String          @id
   vaultId    String
-  vault      Vault         @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  vault      Vault           @relation(fields: [vaultId], references: [id], onDelete: Cascade)
   scopeType  ScopeType
-  scopeId    String        @unique // the folder or item id
-  keyVersion Int           @default(1)
+  scopeId    String          @unique // the folder or item id
+  keyVersion Int             @default(1)
   parentWrap Bytes
   createdBy  String
-  createdAt  DateTime      @default(now())
+  createdAt  DateTime        @default(now())
   envelopes  ScopeEnvelope[]
   templates  ScopeTemplate[]
 
@@ -323,17 +346,17 @@ model ScopeTemplate {
 }
 
 model Folder {
-  id        String    @id @default(uuid())
-  vaultId   String
-  vault     Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
-  parentId  String?
-  nameCt    Bytes
-  revision  Int       @default(1)
-  seq       Int       @default(0) // vault change counter value of the last write
-  updatedAt DateTime  @default(now()) @updatedAt
-  deletedAt DateTime?
+  id            String    @id @default(uuid())
+  vaultId       String
+  vault         Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  parentId      String?
+  nameCt        Bytes
+  revision      Int       @default(1)
+  seq           Int       @default(0) // vault change counter value of the last write
+  updatedAt     DateTime  @default(now()) @updatedAt
+  deletedAt     DateTime?
   // Recycle bin: a deleted folder keeps its ciphertext (and revision) while binned; purging wipes it.
-  binned        Boolean @default(false)
+  binned        Boolean   @default(false)
   deleteBatchId String?
   deletedBy     String?
   // Template for items in this folder and below (unless a deeper folder has its own). Only an empty subtree may change it.
@@ -358,21 +381,21 @@ model Template {
 }
 
 model Item {
-  id         String    @id @default(uuid())
-  vaultId    String
-  vault      Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
-  folderId   String?
-  type       String // clear: needed for UI icons and sync
-  wrappedDek Bytes // DEK wrapped by VK
-  payloadCt  Bytes // versioned payload, see docs/CRYPTOGRAPHY.md section 3
-  keyVersion Int
-  revision   Int       @default(1)
-  seq        Int       @default(0) // vault change counter value of the last write
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-  deletedAt  DateTime? // tombstone
+  id            String    @id @default(uuid())
+  vaultId       String
+  vault         Vault     @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  folderId      String?
+  type          String // clear: needed for UI icons and sync
+  wrappedDek    Bytes // DEK wrapped by VK
+  payloadCt     Bytes // versioned payload, see docs/CRYPTOGRAPHY.md section 3
+  keyVersion    Int
+  revision      Int       @default(1)
+  seq           Int       @default(0) // vault change counter value of the last write
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime? // tombstone
   // Recycle bin: the ciphertext of a binned item lives in its ItemVersion(DELETE) row; purging removes that.
-  binned        Boolean @default(false)
+  binned        Boolean   @default(false)
   deleteBatchId String?
   deletedBy     String?
   // Clear reference to the template whose fields this item's payload uses. It cannot change after creation.
@@ -434,6 +457,11 @@ model AuditEvent {
   detail   Json? // never secrets
   prevHash String
   hash     String
+
+  // For the audit viewer's filters (the hash chain is over the values only; indexes do not touch it).
+  @@index([at])
+  @@index([actorId, at])
+  @@index([action, at])
 }
 
 // Encrypted file attached to an item. The file key is random per file and wrapped by the vault key;
@@ -486,4 +514,68 @@ model WebAuthnCredential {
   // prfSalt is the PRF input (not secret). prfEnvelope is the Account Key wrapped by a key derived from the PRF output.
   prfSalt      Bytes?
   prfEnvelope  Bytes?
+}
+
+/// The password an administrator set for an account that has not signed in yet. Only a slow hash of a key derived
+/// from it in the administrator's browser is kept. The account has no keys until its owner signs in with it and their
+/// own browser creates them; using it once removes it.
+model TemporaryPassword {
+  userId     String   @id
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kdfSalt    Bytes
+  kdfParams  Json
+  authHash   String
+  /// The owner must choose a password of their own at that first sign-in.
+  mustChange Boolean
+  createdBy  String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+}
+
+// An organization's own icons, for vaults and items. Not secret (small pictures); which icon a vault or an item uses is
+// stored inside their encrypted metadata. PNG only, made in the browser by drawing the upload onto a small canvas.
+model OrgIcon {
+  id        String       @id @default(uuid())
+  orgId     String
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  name      String
+  data      Bytes
+  size      Int
+  createdBy String
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@unique([orgId, name])
+}
+
+// A sharing rule: share the items of a vault (or a folder) that match some conditions with some people. The conditions
+// are encrypted with a key only its creator has (the server cannot read items, so it cannot match them); the creator's
+// browser shares what matches, now and whenever they press Sync. Recipients are plain, like the shares themselves.
+model ShareRule {
+  id           String          @id
+  vaultId      String
+  vault        Vault           @relation(fields: [vaultId], references: [id], onDelete: Cascade)
+  createdBy    String
+  creator      User            @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+  ruleCt       Bytes
+  revision     Int             @default(1)
+  recipients   Json // [{ userId, level, expiresAt|null }]
+  lastSyncedAt DateTime?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  items        ShareRuleItem[]
+
+  @@index([createdBy])
+  @@index([vaultId])
+}
+
+// The items a rule has shared, so a sync knows what is new and what no longer matches.
+model ShareRuleItem {
+  ruleId   String
+  rule     ShareRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  itemId   String
+  sharedAt DateTime  @default(now())
+
+  @@id([ruleId, itemId])
+  @@index([itemId])
 }

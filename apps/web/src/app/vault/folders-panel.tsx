@@ -9,17 +9,37 @@ import { MenuButton } from "@/components/menu-button";
 import { Modal } from "@/components/modal";
 import { Badge, Button, ErrorText, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
-import { expiryState, folderList, folderNameKey, folderPath, subtreeIds, type FolderRow, type ItemRow, type TemplateRow, type VaultData } from "@/lib/items";
+import { assignedTemplateId, choiceForAssigned, DefaultTemplateDialog, TemplateSelect, type PickerValue } from "@/components/template-select";
+import { useLibraries } from "@/lib/libraries";
+import { effectiveTemplateId, expiryState, folderList, folderNameKey, folderPath, subtreeIds, type FolderRow, type ItemRow, type TemplateRow, type VaultData } from "@/lib/items";
 
 export type Selection = { kind: "all" } | { kind: "favorites" } | { kind: "expiring" } | { kind: "folder"; id: string } | { kind: "tag"; tag: string } | { kind: "bin" };
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "That did not work");
 const same = (a: Selection, b: Selection) => JSON.stringify(a) === JSON.stringify(b);
 
-/** Create or rename a folder. The name is encrypted before it is sent. */
-function FolderDialog({ title, parentLabel, initial = "", onSave, onClose }: { title: string; parentLabel?: string; initial?: string; onSave: (name: string) => Promise<void>; onClose: () => void }) {
+/**
+ * Create or rename a folder. The name is encrypted before it is sent. When creating, the folder can also get a
+ * template for new items (`inherit` names what it follows otherwise).
+ */
+function FolderDialog({
+  title,
+  parentLabel,
+  initial = "",
+  inherit,
+  onSave,
+  onClose,
+}: {
+  title: string;
+  parentLabel?: string;
+  initial?: string;
+  inherit?: string;
+  onSave: (name: string, template: PickerValue) => Promise<void>;
+  onClose: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [template, setTemplate] = useState<PickerValue>({ kind: "inherit" });
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const name = String(new FormData(e.currentTarget).get("name") ?? "").trim();
@@ -27,7 +47,7 @@ function FolderDialog({ title, parentLabel, initial = "", onSave, onClose }: { t
     setBusy(true);
     setError(null);
     try {
-      await onSave(name);
+      await onSave(name, template);
       onClose();
     } catch (err) {
       setError(msg(err));
@@ -46,6 +66,7 @@ function FolderDialog({ title, parentLabel, initial = "", onSave, onClose }: { t
           <span className="text-sm font-medium">{initial ? "Folder name" : "New folder name"}</span>
           <input name="name" autoFocus required maxLength={100} defaultValue={initial} autoComplete="off" className={inputClass} />
         </label>
+        {inherit && <TemplateSelect label="Template for new items" value={template} onChange={setTemplate} inherit={inherit} hint="Offered first when you add an item here. Any item can still use another template." />}
         <ErrorText error={error} />
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onClose}>
@@ -60,7 +81,7 @@ function FolderDialog({ title, parentLabel, initial = "", onSave, onClose }: { t
   );
 }
 
-/** Left column of the vault: smart lists, the folder tree (with each folder's template), tags, and the recycle bin. */
+/** Left column of the vault: smart lists, the folder tree (with each folder's default template), tags, and the recycle bin. */
 export function FoldersPanel({
   canManage = true,
   vault,
@@ -74,7 +95,7 @@ export function FoldersPanel({
   data,
   onShare,
 }: {
-  /** May the person create, rename, delete and give folders a template? */
+  /** May the person create, rename, delete and give folders a default template? */
   canManage?: boolean;
   vault: OpenedVault;
   folders: Map<string, FolderRow>;
@@ -91,7 +112,8 @@ export function FoldersPanel({
   onShare?: (f: FolderRow) => void;
 }) {
   const { confirm } = useDialogs();
-  const [dialog, setDialog] = useState<{ kind: "new"; parent: FolderRow | null } | { kind: "rename"; folder: FolderRow } | null>(null);
+  const libs = useLibraries();
+  const [dialog, setDialog] = useState<{ kind: "new"; parent: FolderRow | null } | { kind: "rename"; folder: FolderRow } | { kind: "template"; folder: FolderRow } | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
 
@@ -110,11 +132,18 @@ export function FoldersPanel({
     }
   }
 
-  const create = async (name: string, parentId: string | null) => {
+  const create = async (name: string, parentId: string | null, template: PickerValue = { kind: "inherit" }) => {
     const id = crypto.randomUUID();
     const { key, kid } = folderNameKey(data, vault, id, parentId);
     await api("POST", `/vaults/${vault.id}/folders`, { id, parentId, nameCt: await encryptFolderNameWith(key, kid, id, 1, name) });
+    if (template.kind !== "inherit") await api("PUT", `/folders/${id}/template`, { templateId: await assignedTemplateId(template, vault, data) });
     await onChanged();
+  };
+  /** "Same as the vault: Server", for the option that keeps following the parent. */
+  const inheritLabel = (parentId: string | null) => {
+    const t = effectiveTemplateId(folders, vault.templateId, parentId);
+    const name = t ? (templates.get(t)?.def.name ?? "a template") : "Login";
+    return `Same as ${parentId ? "the folder above" : "the vault"}: ${name}`;
   };
   const rename = async (f: FolderRow, name: string) => {
     const { key, kid } = folderNameKey(data, vault, f.id, f.parentId);
@@ -139,8 +168,6 @@ export function FoldersPanel({
       if (selection.kind === "folder" && ids.has(selection.id)) onSelect({ kind: "all" });
     });
   };
-  const assign = (f: FolderRow, templateId: string) => run(() => api("PUT", `/folders/${f.id}/template`, { templateId: templateId || null }));
-
   const soon = all.filter((i) => expiryState(i.data.expiresAt)).length;
   const fav = all.filter((i) => i.data.favorite).length;
   const smart: { sel: Selection; label: string; n: number; icon: typeof Layers }[] = [
@@ -228,7 +255,7 @@ export function FoldersPanel({
                           </span>
                         )}
                         {own && (
-                          <span title={`Template: ${own.def.name}`} className="flex items-center gap-1 truncate text-[11px] font-normal text-muted">
+                          <span title={`New items here start as: ${own.def.name}`} className="flex items-center gap-1 truncate text-[11px] font-normal text-muted">
                             <LayoutTemplate className="h-3 w-3 shrink-0 text-brand" aria-hidden /> {own.def.name}
                           </span>
                         )}
@@ -242,35 +269,19 @@ export function FoldersPanel({
                         items={[
                           { label: "New subfolder", icon: FolderPlus, onSelect: () => setDialog({ kind: "new", parent: f }) },
                           { label: "Rename", icon: Pencil, onSelect: () => setDialog({ kind: "rename", folder: f }) },
+                          { label: own ? `Template for new items (${own.def.name})…` : "Template for new items…", icon: LayoutTemplate, onSelect: () => setDialog({ kind: "template", folder: f }) },
                           ...(onShare ? [{ label: data.scopes.has(f.id) ? `Share folder (${data.scopes.get(f.id)!.members.length})` : "Share folder", icon: Share2, onSelect: () => onShare(f) }] : []),
                           { label: "Move to recycle bin", icon: Trash2, danger: true, onSelect: () => void remove(f) },
                         ]}
                       />
                     )}
                   </div>
-                  {canManage && active && (
-                    <label className="mt-1 flex items-center gap-1.5 pb-1 pl-7 pr-2.5 text-xs text-muted">
-                      <LayoutTemplate className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                      <select
-                        aria-label={`Template of folder ${f.name}`}
-                        value={f.templateId ?? ""}
-                        onChange={(e) => assign(f, e.target.value)}
-                        className="min-w-0 flex-1 rounded-md border border-line bg-panel px-1.5 py-1 text-xs text-ink"
-                      >
-                        <option value="">No template (classic login)</option>
-                        {[...templates.values()].map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.def.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
+
                 </div>
               </li>
             );
           })}
-          {folders.size === 0 && <li className="px-2.5 text-xs text-muted">No folders yet. Folders keep items together and can give them a template.</li>}
+          {folders.size === 0 && <li className="px-2.5 text-xs text-muted">No folders yet. Folders keep items together and can suggest a template for new items.</li>}
         </ul>
       </div>
 
@@ -304,12 +315,13 @@ export function FoldersPanel({
             onClick={() => onSelect({ kind: "bin" })}
             className={clsx(
               "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition",
-              selection.kind === "bin" ? "bg-danger-soft font-semibold text-danger" : "text-ink hover:bg-raised",
+              // Opening the bin is navigation, styled like any folder; red is kept for the actions that destroy.
+              selection.kind === "bin" ? "bg-brand-soft font-semibold text-brand" : "text-ink hover:bg-raised",
             )}
           >
             <Trash2 className="h-4 w-4 shrink-0" aria-hidden />
             <span className="flex-1">Recycle bin</span>
-            {binCount > 0 && <span className="rounded-full bg-danger-soft px-1.5 text-[11px] font-semibold text-danger">{binCount}</span>}
+            {binCount > 0 && <span className="rounded-full bg-raised px-1.5 text-[11px] font-semibold tabular-nums text-muted ring-1 ring-line">{binCount}</span>}
           </button>
         </div>
       )}
@@ -318,8 +330,20 @@ export function FoldersPanel({
         <FolderDialog
           title={dialog.parent ? "New subfolder" : "New folder"}
           parentLabel={dialog.parent ? folderPath(folders, dialog.parent.id) : undefined}
-          onSave={(name) => create(name, dialog.parent?.id ?? null)}
+          inherit={inheritLabel(dialog.parent?.id ?? null)}
+          onSave={(name, template) => create(name, dialog.parent?.id ?? null, template)}
           onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === "template" && (
+        <DefaultTemplateDialog
+          target={{ kind: "folder", id: dialog.folder.id, name: dialog.folder.name }}
+          vault={vault}
+          data={data}
+          current={dialog.folder.templateId ? choiceForAssigned(dialog.folder.templateId, data, libs.find) : { kind: "inherit" }}
+          inherit={inheritLabel(dialog.folder.parentId)}
+          onClose={() => setDialog(null)}
+          onSaved={onChanged}
         />
       )}
       {dialog?.kind === "rename" && <FolderDialog title="Rename folder" initial={dialog.folder.name} onSave={(name) => rename(dialog.folder, name)} onClose={() => setDialog(null)} />}

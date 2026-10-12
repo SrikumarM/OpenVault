@@ -1,12 +1,15 @@
 "use client";
 
-import { decryptFolderNameWith, decryptItemWith, keyringFromVault, type Keyring, type OpenedVault } from "@pm/crypto";
+import { EntityIcon } from "@/components/entity-icon";
+import { decryptFolderNameWith, decryptItemWith, type OpenedVault } from "@pm/crypto";
 import { ArchiveRestore, Folder, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Avatar, Badge, Button, EmptyState, ErrorText, inputClass } from "@/components/ui";
+import { Badge, Button, EmptyState, ErrorText, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useDialogs } from "@/components/dialogs";
-import { effectiveTemplateId, folderList, type FolderRow, type LoginData, type TemplateRow } from "@/lib/items";
+import { folderPath, type LoginData, type VaultData } from "@/lib/items";
+import { folderRestorePlan, restorePlan } from "@/lib/restore";
+import { RestoreDialog, type RestoreTo } from "./restore-dialog";
 
 interface BinItem {
   id: string;
@@ -38,27 +41,27 @@ interface Fold extends BinFolder {
 
 const DAY = 24 * 3600 * 1000;
 
-/** The recycle bin of one vault: restore what was deleted by mistake, or erase it for good. */
+type Restoring =
+  | { kind: "item"; item: Item; plan: Extract<ReturnType<typeof restorePlan>, { kind: "choose" }> }
+  | { kind: "folder"; folder: Fold; chain: { id: string; name: string }[] };
+
+/**
+ * The recycle bin of one vault: restore what was deleted by mistake, or erase it for good. Something whose folder is
+ * gone (or in the bin too) asks where it should go, offering only places where it can be opened again.
+ */
 export function TrashPanel({
   vault,
-  folders: live,
-  templates: _templates,
-  vaultTemplateId,
+  data,
   onChanged,
-  ring,
 }: {
   vault: OpenedVault;
-  /** The folders that exist now, to show where an item came from and where it can go. */
-  folders: Map<string, FolderRow>;
-  templates: Map<string, TemplateRow>;
-  vaultTemplateId: string | null;
+  /** The vault as it is now: its folders (where things came from and can go) and shared parts (which key fits where). */
+  data: VaultData;
   onChanged: () => void;
-  ring?: Keyring;
 }) {
-  void _templates;
+  const live = data.folders;
   const { confirm: ask } = useDialogs();
-  const [pick, setPick] = useState<string | null>(null);
-  const [dest, setDest] = useState("");
+  const [restoring, setRestoring] = useState<Restoring | null>(null);
   const [items, setItems] = useState<Item[] | null>(null);
   const [folders, setFolders] = useState<Fold[]>([]);
   const [retention, setRetention] = useState(30);
@@ -68,7 +71,7 @@ export function TrashPanel({
 
   const load = useCallback(async () => {
     try {
-      const keys = ring ?? keyringFromVault(vault.keys);
+      const keys = data.ring;
       const res = await api<{ retentionDays: number; items: BinItem[]; folders: BinFolder[] }>("GET", `/vaults/${vault.id}/trash`);
       setRetention(res.retentionDays);
       setItems(
@@ -84,27 +87,60 @@ export function TrashPanel({
       setError(e instanceof ApiError && e.status === 403 ? "You do not have permission to use the recycle bin in this vault." : "Could not load the recycle bin.");
       setItems([]);
     }
-  }, [vault.id, vault.keys, ring]);
+  }, [vault.id, data.ring]);
   useEffect(() => {
     void load();
   }, [load]);
 
-  async function act(run: () => Promise<unknown>, done: string, itemId?: string) {
+  async function act(run: () => Promise<unknown>, done: string) {
     setError(null);
     setNote(null);
     try {
       await run();
       setNote(done);
-      setPick(null);
       await load();
       onChanged();
+      return true;
     } catch (e) {
-      // The folder it came from is gone and the vault root uses another template: let the person choose a fitting folder.
-      if (e instanceof ApiError && e.code === "TEMPLATE_MISMATCH" && itemId) setPick(itemId);
       setError(e instanceof ApiError ? e.message : "That did not work");
+      return false;
     }
   }
-  const where = (id: string | null) => (id ? (live.get(id)?.name ?? folders.find((f) => f.id === id)?.name ?? "a deleted folder") : "the vault root");
+  const binRefs = () => folders.map((f) => ({ id: f.id, parentId: f.parentId, name: f.name }));
+  const title = (i: Item) => i.data?.title ?? "item";
+
+  /** Straight back when its folder is there; otherwise ask where (only places where it can be opened). */
+  function restoreItem(i: Item) {
+    const plan = restorePlan(i, binRefs(), data);
+    if (plan.kind === "stuck") return setError(plan.reason);
+    if (plan.kind === "choose") return setRestoring({ kind: "item", item: i, plan });
+    void (async () => {
+      const ok = await act(() => api("POST", `/items/${i.id}/restore`, { folderId: plan.folderId }), `Restored "${title(i)}" to ${plan.label}.`);
+      // Its folder went away meanwhile: ask instead.
+      if (!ok) onChanged();
+    })();
+  }
+  async function restoreItemTo(i: Item, to: RestoreTo, chain: { name: string }[] | null) {
+    const body = to.kind === "chain" ? { withFolders: true } : { folderId: to.kind === "folder" ? to.folderId : null };
+    const label = to.kind === "chain" ? (chain ?? []).map((c) => c.name).join(" / ") : to.kind === "folder" ? to.label : `the top level of ${vault.meta.name}`;
+    if (await act(() => api("POST", `/items/${i.id}/restore`, body), `Restored "${title(i)}" to ${label}.`)) setRestoring(null);
+  }
+  function restoreFolder(f: Fold) {
+    const plan = folderRestorePlan(f, binRefs(), data);
+    if (plan.kind === "choose") return setRestoring({ kind: "folder", folder: f, chain: plan.chain });
+    void act(() => api("POST", `/folders/${f.id}/restore`), `Restored the folder "${f.name}".`);
+  }
+  async function restoreFolderTo(f: Fold, to: RestoreTo) {
+    const where = to.kind === "chain" ? " with the folders above it" : " to the top level";
+    if (await act(() => api("POST", `/folders/${f.id}/restore`, to.kind === "chain" ? { withFolders: true } : {}), `Restored the folder "${f.name}"${where}.`)) setRestoring(null);
+  }
+
+  const where = (id: string | null) => {
+    if (!id) return "the top level";
+    if (live.has(id)) return folderPath(live, id);
+    const binned = folders.find((f) => f.id === id);
+    return binned ? `${binned.name} (in the bin)` : "a folder erased for good";
+  };
 
   const folderOf = useMemo(() => new Map(folders.map((f) => [f.batchId, f.name] as const)), [folders]);
   const q = filter.trim().toLowerCase();
@@ -152,7 +188,7 @@ export function TrashPanel({
       ) : (
         <ul className="space-y-2.5">
           {shownFolders.map((f) => (
-            <li key={f.id} className="rounded-2xl border border-line bg-panel p-3.5 shadow-card">
+            <li key={f.id} className="surface p-3.5 shadow-card">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-3">
                   <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-warn-soft text-warn">
@@ -164,7 +200,7 @@ export function TrashPanel({
                   </div>
                 </div>
                 <div className="flex shrink-0 gap-1.5">
-                  <Button variant="ghost" size="sm" icon={ArchiveRestore} onClick={() => act(() => api("POST", `/folders/${f.id}/restore`), `Restored the folder "${f.name}".`)}>
+                  <Button variant="ghost" size="sm" icon={ArchiveRestore} onClick={() => restoreFolder(f)}>
                     Restore
                   </Button>
                   <Button
@@ -182,10 +218,10 @@ export function TrashPanel({
             </li>
           ))}
           {shownItems.map((i) => (
-            <li key={i.id} className="rounded-2xl border border-line bg-panel p-3.5 shadow-card">
+            <li key={i.id} className="surface p-3.5 shadow-card">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-3">
-                  <Avatar name={i.data?.title ?? "?"} />
+                  <EntityIcon icon={i.data?.icon} name={i.data?.title ?? "?"} />
                   <div className="min-w-0">
                     <p className="flex items-center gap-2 truncate font-semibold">
                       {i.data?.title ?? "(unreadable)"}
@@ -198,7 +234,7 @@ export function TrashPanel({
                   </div>
                 </div>
                 <div className="flex shrink-0 gap-1.5">
-                  <Button variant="ghost" size="sm" icon={ArchiveRestore} onClick={() => act(() => api("POST", `/items/${i.id}/restore`, {}), `Restored "${i.data?.title ?? "item"}".`, i.id)}>
+                  <Button variant="ghost" size="sm" icon={ArchiveRestore} onClick={() => restoreItem(i)}>
                     Restore
                   </Button>
                   <Button
@@ -213,31 +249,32 @@ export function TrashPanel({
                   </Button>
                 </div>
               </div>
-              {pick === i.id && (
-                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-warn-soft px-3 py-2 text-sm">
-                  <label className="flex items-center gap-2">
-                    Restore into
-                    <select aria-label={`Restore ${i.data?.title ?? "item"} into`} value={dest} onChange={(e) => setDest(e.target.value)} className={inputClass + " !w-auto"}>
-                      <option value="">Choose a folder…</option>
-                      {folderList(live)
-                        .filter(({ folder }) => effectiveTemplateId(live, vaultTemplateId, folder.id) === i.templateId)
-                        .map(({ folder, depth }) => (
-                          <option key={folder.id} value={folder.id}>
-                            {"— ".repeat(depth)}
-                            {folder.name}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                  <Button size="sm" disabled={!dest} onClick={() => act(() => api("POST", `/items/${i.id}/restore`, { folderId: dest }), `Restored "${i.data?.title ?? "item"}".`, i.id)}>
-                    Restore here
-                  </Button>
-                </div>
-              )}
             </li>
           ))}
           {shownItems.length === 0 && shownFolders.length === 0 && <li className="text-sm text-muted">Nothing in the bin matches your search.</li>}
         </ul>
+      )}
+      {restoring?.kind === "item" && (
+        <RestoreDialog
+          name={title(restoring.item)}
+          chain={restoring.plan.chain}
+          chainBlocked={restoring.plan.chainBlocked}
+          folders={restoring.plan.folders}
+          topAllowed={restoring.plan.topAllowed}
+          vaultName={vault.meta.name}
+          onChoose={(to) => restoreItemTo(restoring.item, to, restoring.plan.chain)}
+          onClose={() => setRestoring(null)}
+        />
+      )}
+      {restoring?.kind === "folder" && (
+        <RestoreDialog
+          name={restoring.folder.name}
+          chain={restoring.chain}
+          topAllowed
+          vaultName={vault.meta.name}
+          onChoose={(to) => restoreFolderTo(restoring.folder, to)}
+          onClose={() => setRestoring(null)}
+        />
       )}
     </div>
   );

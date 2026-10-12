@@ -6,6 +6,7 @@ import {
   encryptFolderName,
   encryptItem,
   entropyBits,
+  poolSize,
   generatePassword,
   generateKeyPair,
   openVault,
@@ -113,6 +114,24 @@ describe("password generator", () => {
   it("reports entropy", () => {
     expect(entropyBits({ length: 20, symbols: false })).toBeCloseTo(20 * Math.log2(62), 0);
     expect(entropyBits({ length: 10, lower: false, upper: false, symbols: false })).toBeCloseTo(10 * Math.log2(10), 0);
+  });
+
+  it("can use every character at most once", () => {
+    const digitsOnly = { lower: false, upper: false, symbols: false, unique: true };
+    for (let i = 0; i < 500; i++) {
+      const p = generatePassword({ length: 24, unique: true });
+      expect(new Set(p).size).toBe(24);
+      expect(p).toMatch(/[a-z]/);
+      expect(p).toMatch(/[A-Z]/);
+      expect(p).toMatch(/[0-9]/);
+      expect(p).toMatch(/[^A-Za-z0-9]/);
+    }
+    expect([...generatePassword({ ...digitsOnly, length: 10 })].sort().join("")).toBe("0123456789");
+    expect(() => generatePassword({ ...digitsOnly, length: 11 })).toThrow(/At most 10 characters/);
+    expect(poolSize({ ...digitsOnly, excludeAmbiguous: true })).toBe(8); // no 0 or 1
+    // each character has one choice fewer than the one before
+    expect(entropyBits({ ...digitsOnly, length: 3 })).toBeCloseTo(Math.log2(10 * 9 * 8), 1);
+    expect(entropyBits({ length: 20, unique: true })).toBeLessThan(entropyBits({ length: 20 }));
   });
 });
 
@@ -319,5 +338,33 @@ describe("renaming a vault", () => {
     expect(meta).toEqual({ name: "Team passwords" });
     await expect(unwrap(vk, ct, { resourceType: "vault-meta", resourceId: "vault-2", revision: 3 })).rejects.toThrow();
     await expect(unwrap(vk, ct, { resourceType: "vault-meta", resourceId: "vault-1", revision: 2 })).rejects.toThrow();
+  });
+});
+
+import { decryptShareRule, encryptShareRule, validateShareRule, type ShareRuleDef } from "./index";
+
+describe("sharing rules", () => {
+  const def: ShareRuleDef = {
+    name: "Production for Bob",
+    scope: { kind: "vault" },
+    match: "all",
+    conditions: [{ field: "tag", op: "is", value: "prod" }],
+    recipients: [{ userId: "u1", email: "bob@example.com", fingerprint: "fp", level: "read" }],
+  };
+  const key = crypto.getRandomValues(new Uint8Array(32));
+
+  it("opens only with the creator's key, for that rule and revision", async () => {
+    const ct = await encryptShareRule(key, "r1", 1, def);
+    expect(await decryptShareRule(key, { id: "r1", revision: 1, ruleCt: ct })).toEqual(def);
+    await expect(decryptShareRule(key, { id: "r2", revision: 1, ruleCt: ct })).rejects.toThrow();
+    await expect(decryptShareRule(key, { id: "r1", revision: 2, ruleCt: ct })).rejects.toThrow();
+    await expect(decryptShareRule(crypto.getRandomValues(new Uint8Array(32)), { id: "r1", revision: 1, ruleCt: ct })).rejects.toThrow();
+  });
+
+  it("checks what a rule needs", () => {
+    expect(validateShareRule(def)).toBeNull();
+    expect(validateShareRule({ ...def, conditions: [] })).toMatch(/at least one condition/);
+    expect(validateShareRule({ ...def, recipients: [] })).toMatch(/who to share with/);
+    expect(validateShareRule({ ...def, conditions: [{ field: "tag", op: "is", value: " " }] })).toMatch(/needs a value/);
   });
 });

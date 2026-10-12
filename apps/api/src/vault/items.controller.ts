@@ -19,12 +19,14 @@ import {
   deleteFolderSchema,
   deleteSchema,
   idSchema,
+  relocateItemSchema,
   updateFolderSchema,
   updateItemSchema,
   type CreateFolderRequest,
   type CreateItemRequest,
   type DeleteFolderRequest,
   type DeleteRequest,
+  type RelocateItemRequest,
   type UpdateFolderRequest,
   type UpdateItemRequest,
 } from "@pm/validation";
@@ -36,9 +38,9 @@ import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { randomUUID } from "node:crypto";
-import { folderDto, itemDto, unb64 } from "./mappers";
-import { ScopeService } from "./scopes.service";
-import { effectiveTemplate, existing, subtreeFolderIds, templateMismatch } from "./template-rules";
+import { b64, folderDto, itemDto, unb64 } from "./mappers";
+import { kidOf, scopeBoundary, ScopeService, wrongKey } from "./scopes.service";
+import { assertVaultTemplate } from "./template-rules";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
 const idTaken = () => new ConflictException({ code: "ID_TAKEN", message: "Identifier already in use" });
@@ -80,8 +82,7 @@ export class ItemsController {
     const userId = req.session.userId;
     await this.access.require(userId, vaultId, "item.create", { folderId: body.folderId });
     await this.assertFolder(vaultId, body.folderId);
-    // The item must use the template that applies where it is created, so a folder always holds one kind of item.
-    if ((await effectiveTemplate(this.prisma, vaultId, body.folderId)) !== body.templateId) throw templateMismatch();
+    await assertVaultTemplate(this.prisma, vaultId, body.templateId);
     await this.scopes.assertItemKey(vaultId, body.folderId, body.id, unb64(body.wrappedDek));
     try {
       const item = await this.prisma.$transaction(async (tx) => {
@@ -132,7 +133,6 @@ export class ItemsController {
     if (body.folderId !== undefined && body.folderId !== item.folderId) {
       await this.access.require(userId, item.vaultId, "item.update", { folderId: body.folderId, itemId: id });
       await this.assertFolder(item.vaultId, body.folderId);
-      if ((await effectiveTemplate(this.prisma, item.vaultId, body.folderId)) !== item.templateId) throw templateMismatch();
       await this.scopes.assertSameScope(item.vaultId, item.folderId, body.folderId ?? null);
     }
     await this.scopes.assertItemKey(item.vaultId, body.folderId !== undefined ? body.folderId : item.folderId, id, unb64(body.wrappedDek));
@@ -174,6 +174,84 @@ export class ItemsController {
       });
     }
     return itemDto(result);
+  }
+
+  /** The small keys of an item (its own, its earlier versions', its files'), for moving it to another vault. */
+  @Get("items/:id/keys")
+  async keys(@Param("id", new ZodPipe(idSchema)) id: string, @Req() req: AuthedRequest) {
+    const item = await this.prisma.item.findUnique({ where: { id } });
+    if (!item || item.deletedAt) throw notFound();
+    await this.access.require(req.session.userId, item.vaultId, "item.read", { folderId: item.folderId, itemId: id });
+    const [versions, attachments] = await Promise.all([
+      this.prisma.itemVersion.findMany({ where: { itemId: id, vaultId: item.vaultId }, select: { id: true, itemId: true, revision: true, wrappedDek: true } }),
+      this.prisma.attachment.findMany({ where: { itemId: id, vaultId: item.vaultId, deletedAt: null }, select: { id: true, wrappedKey: true } }),
+    ]);
+    return {
+      item: { id, revision: item.revision, wrappedDek: b64(item.wrappedDek) },
+      versions: versions.map((v) => ({ id: v.id, itemId: v.itemId, revision: v.revision, wrappedDek: b64(v.wrappedDek) })),
+      attachments: attachments.map((a) => ({ id: a.id, wrappedKey: b64(a.wrappedKey) })),
+    };
+  }
+
+  /**
+   * Moves an item, with its history and files, to another vault. The client re-wrapped every small key under the
+   * destination vault's key; the server checks it got all of them and that nothing changed meanwhile. Items inside a
+   * shared folder or shared on their own stay where they are (their recipients would silently lose them).
+   */
+  @Post("items/:id/relocate")
+  @HttpCode(200)
+  async relocate(@Param("id", new ZodPipe(idSchema)) id: string, @Body(new ZodPipe(relocateItemSchema)) body: RelocateItemRequest, @Req() req: AuthedRequest) {
+    const userId = req.session.userId;
+    const item = await this.prisma.item.findUnique({ where: { id } });
+    if (!item || item.deletedAt) throw notFound();
+    if (body.vaultId === item.vaultId) throw new ConflictException({ code: "SAME_VAULT", message: "The item is already in that vault" });
+    await this.access.require(userId, item.vaultId, "item.delete", { folderId: item.folderId, itemId: id });
+    await this.access.require(userId, body.vaultId, "item.create", { folderId: body.folderId });
+    await this.assertFolder(body.vaultId, body.folderId);
+    await assertVaultTemplate(this.prisma, body.vaultId, body.templateId);
+    const [from, to] = await Promise.all([this.scopes.load(item.vaultId), this.scopes.load(body.vaultId)]);
+    if (from.itemScope(item.folderId, id) || to.folderScope(body.folderId)) throw scopeBoundary();
+    const kid = to.kidFor(null);
+    if (body.keyVersion !== to.vaultKeyVersion) throw new ConflictException({ code: "KEY_VERSION_STALE", message: "The vault key was rotated; reload and retry" });
+    for (const ct of [body.wrappedDek, ...body.versions.map((v) => v.wrappedDek), ...body.attachments.map((a) => a.wrappedKey)]) {
+      if (kidOf(unb64(ct)) !== kid) throw wrongKey();
+    }
+
+    const moved = await this.prisma.$transaction(
+      async (tx) => {
+        // Both vaults are locked (always in the same order, so two moves cannot deadlock).
+        const [a, b] = [item.vaultId, body.vaultId].sort();
+        await nextSeq(tx, a!);
+        await nextSeq(tx, b!);
+        const now = await tx.item.findFirst({ where: { id, vaultId: item.vaultId, revision: body.baseRevision, deletedAt: null } });
+        if (!now) throw new ConflictException({ code: "REVISION_CONFLICT", message: "The item changed since you loaded it" });
+        const [versions, attachments] = await Promise.all([
+          tx.itemVersion.findMany({ where: { itemId: id, vaultId: item.vaultId }, select: { id: true } }),
+          tx.attachment.findMany({ where: { itemId: id, vaultId: item.vaultId, deletedAt: null }, select: { id: true } }),
+        ]);
+        const same = (live: { id: string }[], sent: { id: string }[]) => live.length === sent.length && new Set(sent.map((x) => x.id)).size === sent.length && live.every((l) => sent.some((x) => x.id === l.id));
+        if (!same(versions, body.versions) || !same(attachments, body.attachments)) {
+          throw new ConflictException({ code: "SCOPE_CHANGED", message: "The item's history or files changed; reload and try again" });
+        }
+        // Clients load a vault from the start, so the row simply changes vault (keeping its id, payload and revision).
+        const dstSeq = await nextSeq(tx, body.vaultId);
+        await tx.grant.deleteMany({ where: { scopeType: "item", scopeId: id } });
+        for (const v of body.versions) await tx.itemVersion.update({ where: { id: v.id }, data: { vaultId: body.vaultId, wrappedDek: unb64(v.wrappedDek), keyVersion: body.keyVersion, folderId: null } });
+        for (const x of body.attachments) await tx.attachment.update({ where: { id: x.id }, data: { vaultId: body.vaultId, wrappedKey: unb64(x.wrappedKey), keyVersion: body.keyVersion } });
+        await tx.attachment.deleteMany({ where: { itemId: id, vaultId: item.vaultId } }); // removed files waiting to be erased
+        const created = await tx.item.update({
+          where: { id },
+          data: { vaultId: body.vaultId, folderId: body.folderId, templateId: body.templateId, wrappedDek: unb64(body.wrappedDek), keyVersion: body.keyVersion, seq: dstSeq },
+        });
+        await this.audit.append(
+          { actorId: userId, action: "item.relocate", resource: `item:${id}`, outcome: "success", ip: req.ip, detail: { from: item.vaultId, to: body.vaultId, versions: versions.length, attachments: attachments.length } },
+          tx,
+        );
+        return created;
+      },
+      { maxWait: 10_000, timeout: 60_000 },
+    );
+    return itemDto(moved);
   }
 
   @Delete("items/:id")
@@ -260,15 +338,6 @@ export class ItemsController {
     }
     if (body.parentId !== undefined && body.parentId !== folder.parentId) await this.scopes.assertFolderMove(folder.vaultId, id, folder.parentId, body.parentId);
     await this.scopes.assertFolderKey(folder.vaultId, id, body.parentId !== undefined ? body.parentId : folder.parentId, unb64(body.nameCt));
-    // Moving a folder that has no template of its own changes the template its items fall under; only allowed if that is the same one.
-    if (body.parentId !== undefined && body.parentId !== folder.parentId && !folder.templateId) {
-      const ids = await subtreeFolderIds(this.prisma, folder.vaultId, id);
-      if ((await this.prisma.item.count({ where: existing({ vaultId: folder.vaultId, folderId: { in: ids } }) })) > 0) {
-        const before = await effectiveTemplate(this.prisma, folder.vaultId, folder.parentId);
-        const after = await effectiveTemplate(this.prisma, folder.vaultId, body.parentId);
-        if (before !== after) throw templateMismatch("That folder holds items and the new location uses a different template");
-      }
-    }
 
     const result = await this.prisma.$transaction(async (tx) => {
       const seq = await nextSeq(tx, folder.vaultId);

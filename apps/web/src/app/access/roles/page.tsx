@@ -1,15 +1,14 @@
 "use client";
 
-import { deriveLoginAuthKey, type LoginKeys } from "@pm/crypto";
-import { BadgeCheck, Lock, Pencil, Plus, ShieldAlert, Trash2, UserCog } from "lucide-react";
+import { BadgeCheck, Pencil, Plus, ShieldAlert, Trash2, UserCog } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { Badge, Button, Card, EmptyState, ErrorText, Field, Notice, PageHeader, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useCan, useManifest } from "@/lib/manifest";
-import { useDialogs } from "@/components/dialogs";
 import { useSession } from "@/lib/session";
+import { CANCELLED, useStepUp } from "@/lib/step-up";
 
 interface Role {
   id: string;
@@ -18,12 +17,17 @@ interface Role {
   description: string | null;
   system: boolean;
   permissions: string[];
+  /** What of a built-in role may be changed (the Member role's self-service part); null for a custom role, which is all yours. */
+  editable: string[] | null;
   members: number;
 }
 interface CatalogEntry {
   key: string;
   risk: "L" | "M" | "H" | "C";
   held: boolean;
+  /** Self-service: acts on your own account only. `counterpart` does the same to someone else (null: nobody can). */
+  own?: boolean;
+  counterpart?: string | null;
 }
 interface Member {
   userId: string;
@@ -38,9 +42,15 @@ interface Draft {
   description: string;
   permissions: Set<string>;
   system: boolean;
+  /** Built-in role: the only permissions that may be switched. */
+  editable: Set<string> | null;
 }
 
 const GROUPS: Record<string, string> = {
+  account: "Your account (self-service)",
+  templates: "Templates",
+  org_template: "Organization templates",
+  org_icon: "Organization icons",
   dashboard: "Dashboard",
   vault: "Vault menu",
   sharing: "Sharing menu",
@@ -68,10 +78,6 @@ const RISK: Record<CatalogEntry["risk"], { label: string; tone: "ok" | "info" | 
   C: { label: "critical", tone: "danger" },
 };
 
-async function stepUp(password: string): Promise<void> {
-  const keys = await api<LoginKeys>("GET", "/auth/keys");
-  await api("POST", "/auth/step-up", { authKey: await deriveLoginAuthKey(password, keys.kdfSalt, keys.kdfParams) });
-}
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "That did not work");
 
 export default function Roles() {
@@ -88,11 +94,10 @@ export default function Roles() {
   const [members, setMembers] = useState<Member[] | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editingPerson, setEditingPerson] = useState<{ userId: string; roleIds: Set<string> } | null>(null);
-  const [password, setPassword] = useState("");
   const [filter, setFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const { confirm: ask } = useDialogs();
+  const { run } = useStepUp();
 
   useEffect(() => {
     if (status === "anonymous" || status === "locked") router.replace("/login");
@@ -115,14 +120,15 @@ export default function Roles() {
     if (status === "unlocked") void load();
   }, [status, load]);
 
-  /** Runs a change after confirming the account password once; the server then lets changes through for five minutes. */
-  async function change(run: () => Promise<unknown>, done: string) {
+  /**
+   * Runs a change. The account password is asked in a popup only when the server wants it (once per five minutes);
+   * `sure` also asks "are you sure?" first, for what cannot be undone.
+   */
+  async function change(action: () => Promise<unknown>, done: string, sure?: { title: string; message: string; confirmLabel: string }) {
     setError(null);
     setNotice(null);
-    if (!password) return setError("Enter your account password in the box above first.");
     try {
-      await stepUp(password);
-      await run();
+      if ((await run(action, sure ? { ...sure, confirm: true, destructive: true } : {})) === CANCELLED) return;
       setNotice(done);
       await load();
       await refresh(); // your own menu may have changed
@@ -144,6 +150,13 @@ export default function Roles() {
     if (!draft) return;
     const body = { name: draft.name.trim(), description: draft.description.trim() || undefined, permissions: [...draft.permissions] };
     if (!body.name) return setError("Give the role a name.");
+    if (draft.system && draft.id) {
+      const id = draft.id;
+      return void change(async () => {
+        await api("PATCH", `/roles/${id}`, { permissions: body.permissions });
+        setDraft(null);
+      }, `Saved the switchable permissions of the ${body.name} role.`);
+    }
     void change(async () => {
       if (draft.id) await api("PATCH", `/roles/${draft.id}`, { ...body, description: draft.description.trim() });
       else await api("POST", "/roles", body);
@@ -153,7 +166,7 @@ export default function Roles() {
 
   const toggle = (key: string) =>
     setDraft((d) => {
-      if (!d || d.system) return d;
+      if (!d || (d.system && !d.editable?.has(key))) return d;
       const next = new Set(d.permissions);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -170,7 +183,7 @@ export default function Roles() {
         subtitle="A role is a set of permissions. Everyone has the Member role; give people more by adding roles."
         actions={
           canCreate && !draft ? (
-            <Button icon={Plus} onClick={() => setDraft({ id: null, name: "", description: "", permissions: new Set(), system: false })}>
+            <Button icon={Plus} onClick={() => setDraft({ id: null, name: "", description: "", permissions: new Set(), system: false, editable: null })}>
               New role
             </Button>
           ) : undefined
@@ -179,17 +192,15 @@ export default function Roles() {
       <ErrorText error={error} />
       {notice && <Notice tone="ok">{notice}</Notice>}
 
-      {(canCreate || canUpdate || canDelete || canAssign) && (
-        <Card title="Confirm changes" icon={Lock}>
-          <div className="max-w-sm">
-            <Field label="Confirm with account password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} hint="Needed for any change on this page. Kept only while this page is open." />
-          </div>
-        </Card>
-      )}
-
       {draft ? (
         <Card title={draft.system ? `${draft.name} (built in)` : draft.id ? "Edit role" : "New role"} icon={BadgeCheck}>
-          {draft.system && <Notice tone="info" className="mb-4">Built-in roles are kept in step with the application and cannot be changed.</Notice>}
+          {draft.system && (
+            <Notice tone="info" className="mb-4">
+              {draft.editable?.size
+                ? "Built-in roles are kept in step with the application. Only the self-service permissions (Your account) and template files (export and import) can be switched here: take one out to turn it off for everyone, then give it back to chosen people with a role."
+                : "Built-in roles are kept in step with the application and cannot be changed."}
+            </Notice>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Role name" required maxLength={60} value={draft.name} disabled={draft.system} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
             <Field label="Description" maxLength={200} value={draft.description} disabled={draft.system} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
@@ -205,12 +216,15 @@ export default function Roles() {
                 <ul className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
                   {list.map((c) => {
                     const on = draft.permissions.has(c.key);
-                    const locked = draft.system || (!c.held && !on);
+                    const locked = (draft.system && !draft.editable?.has(c.key)) || (!c.held && !on);
                     return (
                       <li key={c.key}>
                         <label className={`flex items-center gap-2 text-sm ${locked ? "opacity-60" : "cursor-pointer"}`} title={!c.held && !draft.system ? "You do not hold this permission, so you cannot give it" : undefined}>
                           <input type="checkbox" className="accent-brand" checked={on} disabled={locked} onChange={() => toggle(c.key)} />
-                          <span className="min-w-0 flex-1 truncate font-mono text-xs">{c.key}</span>
+                          <span className="min-w-0 flex-1 truncate font-mono text-xs" title={c.own ? (c.counterpart ? `Own account only. For other people: ${c.counterpart}` : "Own account only. Nobody can do this for someone else.") : undefined}>
+                            {c.key}
+                          </span>
+                          {c.own && <Badge tone="brand">own</Badge>}
                           <Badge tone={RISK[c.risk].tone}>{RISK[c.risk].label}</Badge>
                         </label>
                       </li>
@@ -221,7 +235,7 @@ export default function Roles() {
             ))}
           </div>
           <div className="mt-5 flex flex-wrap gap-2">
-            {!draft.system && (draft.id ? canUpdate : canCreate) && <Button onClick={save}>Save role</Button>}
+            {(draft.system ? !!draft.editable?.size && canUpdate : draft.id ? canUpdate : canCreate) && <Button onClick={save}>Save role</Button>}
             <Button variant="ghost" onClick={() => (setDraft(null), setFilter(""))}>
               {draft.system ? "Close" : "Cancel"}
             </Button>
@@ -236,7 +250,7 @@ export default function Roles() {
       ) : (
         <ul className="space-y-2.5">
           {roles.map((r) => (
-            <li key={r.id} className="rounded-2xl border border-line bg-panel p-3.5 shadow-card">
+            <li key={r.id} className="surface p-3.5 shadow-card">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="flex flex-wrap items-center gap-2 font-semibold">
@@ -250,8 +264,8 @@ export default function Roles() {
                   {r.description && <p className="truncate text-sm text-muted">{r.description}</p>}
                 </div>
                 <div className="flex shrink-0 gap-1.5">
-                  <Button variant="ghost" size="sm" icon={Pencil} onClick={() => setDraft({ id: r.id, name: r.name, description: r.description ?? "", permissions: new Set(r.permissions), system: r.system })}>
-                    {r.system || !canUpdate ? `View ${r.name}` : `Edit ${r.name}`}
+                  <Button variant="ghost" size="sm" icon={Pencil} onClick={() => setDraft({ id: r.id, name: r.name, description: r.description ?? "", permissions: new Set(r.permissions), system: r.system, editable: r.editable ? new Set(r.editable) : null })}>
+                    {!canUpdate || (r.system && !r.editable?.length) ? `View ${r.name}` : `Edit ${r.name}`}
                   </Button>
                   {!r.system && canDelete && (
                     <Button
@@ -259,9 +273,13 @@ export default function Roles() {
                       size="sm"
                       icon={Trash2}
                       aria-label={`Delete role ${r.name}`}
-                      onClick={async () => {
-                        if (await ask({ title: `Delete the role "${r.name}"?`, message: "People who have it lose what it gave them.", confirmLabel: "Delete role", destructive: true })) void change(() => api("DELETE", `/roles/${r.id}`), `Deleted the role "${r.name}".`);
-                      }}
+                      onClick={() =>
+                        void change(() => api("DELETE", `/roles/${r.id}`), `Deleted the role "${r.name}".`, {
+                          title: `Delete the role "${r.name}"?`,
+                          message: "People who have it lose what it gave them.",
+                          confirmLabel: "Delete role",
+                        })
+                      }
                     >
                       Delete
                     </Button>

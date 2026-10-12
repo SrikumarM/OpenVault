@@ -8,6 +8,36 @@ Status: **Draft.** Everything runs on one host as three separate compose stacks 
 | 2. Application | `deploy/docker-compose.app.yml` | `api`, `web` | Planned |
 | 3. Proxy | `deploy/docker-compose.proxy.yml` | TLS reverse proxy | Planned |
 
+## All-in-one stack (recommended for a single host)
+
+`deploy/docker-compose.yml` runs PostgreSQL, Redis, the API and the web UI in one stack. **Only the web UI publishes a
+port**; everything else talks over private networks:
+
+| Network | Kind | Members | Why |
+|---|---|---|---|
+| `backend` | internal (no route to the host or the internet) | postgres, redis, api, web | database, cache and API traffic |
+| `egress` | outbound only, nothing published | api | email (SMTP) and SIEM forwarding |
+| `edge` | carries the published port | web | the browser reaches the web UI; it forwards `/api` to the API |
+
+```
+cd deploy
+cp .env.example .env      # fill in POSTGRES_PASSWORD, REDIS_PASSWORD, AUDIT_HMAC_KEY, SETUP_TOKEN
+docker compose up -d --build
+```
+
+Open `PM_PUBLIC_URL` (default `http://localhost:8090`). The port is bound to `127.0.0.1` by default
+(`PM_BIND`), because the browser only runs the encryption in a secure context: plain HTTP works on `localhost` only.
+To serve other machines, put HTTPS in front (the proxy stack below) and set `PM_PUBLIC_URL` to the https address.
+
+- **First run:** the setup page asks for `SETUP_TOKEN`. Remove the token from `.env` afterwards only if you also
+  change `NODE_ENV`; the API requires one in production.
+- **Data:** the database volume defaults to `pm-db_pg_data`, the volume of the earlier database stack, so accounts and
+  vaults carry over. Do not run both stacks at once against it (`docker compose -f docker-compose.db.yml down` first).
+- **Migrations** run when the API container starts.
+- **Update:** `git pull`, then `docker compose up -d --build`. **Stop:** `docker compose down` (keeps the volume).
+
+The three-stack layout below remains available for setups that split the database from the application.
+
 ## Shared network
 
 The network is created once, outside every stack, so stacks can start, stop and upgrade independently:

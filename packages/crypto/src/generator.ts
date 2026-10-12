@@ -8,6 +8,8 @@ export interface GeneratorOptions {
   symbols: boolean;
   /** Drop look-alike characters such as 0/O and 1/l/I. */
   excludeAmbiguous: boolean;
+  /** No character appears twice. Limits the length to the number of characters available. */
+  unique: boolean;
 }
 
 export const DEFAULT_GENERATOR: GeneratorOptions = {
@@ -17,6 +19,7 @@ export const DEFAULT_GENERATOR: GeneratorOptions = {
   digits: true,
   symbols: true,
   excludeAmbiguous: false,
+  unique: false,
 };
 
 const SETS = {
@@ -45,7 +48,12 @@ function activeSets(o: GeneratorOptions): string[] {
     .filter((s) => s.length > 0);
 }
 
-/** Random password with at least one character from every selected class. */
+/** How many different characters the options allow (with `unique`, also the longest possible password). */
+export function poolSize(options: Partial<GeneratorOptions> = {}): number {
+  return activeSets({ ...DEFAULT_GENERATOR, ...options }).join("").length;
+}
+
+/** Random password with at least one character from every selected class; with `unique`, no character twice. */
 export function generatePassword(options: Partial<GeneratorOptions> = {}): string {
   const o = { ...DEFAULT_GENERATOR, ...options };
   const sets = activeSets(o);
@@ -53,8 +61,15 @@ export function generatePassword(options: Partial<GeneratorOptions> = {}): strin
   if (!Number.isInteger(o.length) || o.length < sets.length || o.length > 256) throw new Error("invalid length");
 
   const all = sets.join("");
+  if (o.unique && o.length > all.length) throw new Error(`At most ${all.length} characters without repeats with these options`);
   const chars: string[] = sets.map((s) => s[randomInt(s.length)]!);
-  while (chars.length < o.length) chars.push(all[randomInt(all.length)]!);
+  if (o.unique) {
+    // The sets do not overlap, so the per-class picks are already distinct; draw the rest without replacement.
+    const left = [...all].filter((c) => !chars.includes(c));
+    while (chars.length < o.length) chars.push(left.splice(randomInt(left.length), 1)[0]!);
+  } else {
+    while (chars.length < o.length) chars.push(all[randomInt(all.length)]!);
+  }
   for (let i = chars.length - 1; i > 0; i--) {
     const j = randomInt(i + 1);
     [chars[i], chars[j]] = [chars[j]!, chars[i]!];
@@ -62,11 +77,18 @@ export function generatePassword(options: Partial<GeneratorOptions> = {}): strin
   return chars.join("");
 }
 
-/** Entropy of a password drawn by generatePassword, ignoring the (tiny) class-guarantee correction. */
+/**
+ * Entropy of a password drawn by generatePassword, ignoring the (tiny) class-guarantee correction. Without repeats each
+ * character has one choice fewer than the one before: the sum of log2(pool - i).
+ */
 export function entropyBits(options: Partial<GeneratorOptions> = {}): number {
   const o = { ...DEFAULT_GENERATOR, ...options };
   const size = activeSets(o).join("").length;
-  return size === 0 ? 0 : Math.round(o.length * Math.log2(size) * 10) / 10;
+  if (size === 0) return 0;
+  if (!o.unique) return Math.round(o.length * Math.log2(size) * 10) / 10;
+  let bits = 0;
+  for (let i = 0; i < Math.min(o.length, size); i++) bits += Math.log2(size - i);
+  return Math.round(bits * 10) / 10;
 }
 
 // ---- passphrases ----

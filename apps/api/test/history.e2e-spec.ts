@@ -217,6 +217,78 @@ describe("item history and the recycle bin", () => {
     expect(feed.folders.find((f: { id: string }) => f.id === parent)).toMatchObject({ deleted: true });
   });
 
+  it("restoring an item can bring back the folders above it too, and only those", async () => {
+    const alice = await userSession("alice@example.com");
+    const vault = await newVault(alice);
+    const a = await newFolder(alice, vault);
+    const b = await newFolder(alice, vault, a);
+    const key = await newItem(alice, vault, { folderId: b });
+    const sibling = await newItem(alice, vault, { folderId: a });
+    // the key first, then its now-empty folders one by one, as people do
+    await as(alice).write("delete", `/items/${key.id}`).send({ baseRevision: 1 }).expect(200);
+    await as(alice).write("delete", `/items/${sibling.id}`).send({ baseRevision: 1 }).expect(200);
+    await as(alice).write("delete", `/folders/${b}`).send({ baseRevision: 1 }).expect(200);
+    await as(alice).write("delete", `/folders/${a}`).send({ baseRevision: 1 }).expect(200);
+
+    expect((await as(alice).write("post", `/items/${key.id}/restore`).send({ withFolders: true, folderId: null }).expect(400)).body.error.code).toBe("VALIDATION_ERROR");
+    const back = (await as(alice).write("post", `/items/${key.id}/restore`).send({ withFolders: true }).expect(200)).body;
+    expect(back).toMatchObject({ folderId: b, restoredFolders: 2 });
+    const feed = (await as(alice).get(`/vaults/${vault}/changes?cursor=0&limit=50`).expect(200)).body;
+    expect(feed.folders.find((f: { id: string }) => f.id === b)).toMatchObject({ parentId: a, deleted: false });
+    expect(feed.folders.find((f: { id: string }) => f.id === a)).toMatchObject({ deleted: false });
+    // what was deleted with them stays in the bin, and goes back in place later
+    expect((await as(alice).get(`/vaults/${vault}/trash`).expect(200)).body.items.map((i: { id: string }) => i.id)).toEqual([sibling.id]);
+    expect((await as(alice).write("post", `/items/${sibling.id}/restore`).send({}).expect(200)).body.folderId).toBe(a);
+    expect(await prisma.auditEvent.count({ where: { action: "folder.restore", detail: { path: ["with"], equals: "item" } } })).toBe(2);
+    expect(await prisma.auditEvent.count({ where: { action: "item.restore", detail: { path: ["folders"], equals: 2 } } })).toBe(1);
+  });
+
+  it("a folder erased for good above: the restored folder comes back at the top level", async () => {
+    const alice = await userSession("alice@example.com");
+    const vault = await newVault(alice);
+    const a = await newFolder(alice, vault);
+    const b = await newFolder(alice, vault, a);
+    const key = await newItem(alice, vault, { folderId: b });
+    await as(alice).write("delete", `/items/${key.id}`).send({ baseRevision: 1 }).expect(200);
+    await as(alice).write("delete", `/folders/${b}`).send({ baseRevision: 1 }).expect(200);
+    await as(alice).write("delete", `/folders/${a}`).send({ baseRevision: 1 }).expect(200);
+    await as(alice).write("delete", `/folders/${a}/purge`).expect(200);
+
+    expect((await as(alice).write("post", `/items/${key.id}/restore`).send({ withFolders: true }).expect(200)).body).toMatchObject({ folderId: b, restoredFolders: 1 });
+    const feed = (await as(alice).get(`/vaults/${vault}/changes?cursor=0&limit=50`).expect(200)).body;
+    expect(feed.folders.find((f: { id: string }) => f.id === b)).toMatchObject({ parentId: null, deleted: false });
+  });
+
+  it("restoring a folder can bring its parents back too, so it lands where it was", async () => {
+    const alice = await userSession("alice@example.com");
+    const vault = await newVault(alice);
+    const a = await newFolder(alice, vault);
+    const b = await newFolder(alice, vault, a);
+    await as(alice).write("delete", `/folders/${b}`).send({ baseRevision: 1 }).expect(200);
+    await as(alice).write("delete", `/folders/${a}`).send({ baseRevision: 1 }).expect(200);
+    expect((await as(alice).write("post", `/folders/${b}/restore`).send({ withFolders: true }).expect(200)).body).toEqual({ restoredItems: 0, restoredFolders: 2 });
+    const feed = (await as(alice).get(`/vaults/${vault}/changes?cursor=0&limit=50`).expect(200)).body;
+    expect(feed.folders.find((f: { id: string }) => f.id === b)).toMatchObject({ parentId: a, deleted: false });
+  });
+
+  it("an item shared on its own only comes back where its key still applies", async () => {
+    const alice = await userSession("alice@example.com");
+    const vault = await newVault(alice);
+    const shared = await newFolder(alice, vault);
+    const item = await newItem(alice, vault);
+    const kid = (k: string) => Buffer.from(JSON.stringify({ v: 1, alg: "A256GCM", kid: k }));
+    // the item has a share of its own, wrapped under the vault key; another folder is shared too
+    const own = randomUUID();
+    await prisma.scopeKey.create({ data: { id: own, vaultId: vault, scopeType: "ITEM", scopeId: item.id, parentWrap: kid("vk:1"), createdBy: alice.userId } });
+    await prisma.scopeKey.create({ data: { id: randomUUID(), vaultId: vault, scopeType: "FOLDER", scopeId: shared, parentWrap: kid("vk:1"), createdBy: alice.userId } });
+    await prisma.item.update({ where: { id: item.id }, data: { wrappedDek: kid(`sk:${own}:1`) } });
+    await as(alice).write("delete", `/items/${item.id}`).send({ baseRevision: 1 }).expect(200);
+
+    // into the shared folder its key would sit under the wrong key: refused
+    expect((await as(alice).write("post", `/items/${item.id}/restore`).send({ folderId: shared }).expect(409)).body.error.code).toBe("SCOPE_MISMATCH");
+    await as(alice).write("post", `/items/${item.id}/restore`).send({ folderId: null }).expect(200);
+  });
+
   it("purging erases versions, attachments and the encrypted folder name for good", async () => {
     const alice = await userSession("alice@example.com");
     const vault = await newVault(alice);

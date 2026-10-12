@@ -32,12 +32,19 @@ export default {
         "warn-soft": c("warn-soft"),
         info: c("info"),
         "info-soft": c("info-soft"),
+        rail: c("rail"),
+        "rail-2": c("rail-2"),
+        "rail-3": c("rail-3"),
+        "rail-ink": c("rail-ink"),
+        "rail-muted": c("rail-muted"),
+        "rail-line": c("rail-line"),
       },
-      // Controls 6px, panels 8-10px: hierarchy through borders and tone, not big rounded cards.
-      borderRadius: { lg: "0.375rem", xl: "0.5rem", "2xl": "0.625rem" },
+      // A radius ladder by rank: controls 10-12px, surfaces 18px, the rail 22px.
+      borderRadius: { lg: "0.625rem", xl: "0.75rem", "2xl": "1.125rem", "3xl": "1.375rem" },
       boxShadow: {
-        card: "0 1px 0 rgb(var(--shadow) / 0.04)",
-        lift: "0 1px 2px rgb(var(--shadow) / 0.08), 0 16px 40px -16px rgb(var(--shadow) / 0.35)",
+        card: "0 1px 2px rgb(var(--shadow) / 0.04), 0 10px 28px -14px rgb(var(--shadow) / 0.14)",
+        lift: "0 2px 6px rgb(var(--shadow) / 0.06), 0 24px 56px -20px rgb(var(--shadow) / 0.38)",
+        rail: "0 20px 50px -24px rgb(var(--shadow) / 0.55)",
         glow: "none",
       },
       backgroundImage: {

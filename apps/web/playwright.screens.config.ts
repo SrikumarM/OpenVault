@@ -19,7 +19,8 @@ function testEnv(): Record<string, string> {
 
 const API_PORT = 4100;
 const WEB_PORT = 3100;
-const env = { ...testEnv(), NODE_ENV: "test", PORT: String(API_PORT), WEB_ORIGIN: `http://localhost:${WEB_PORT}` };
+// Two-step verification is required here (as in production), so the screens include setting it up at sign-up.
+const env = { ...testEnv(), NODE_ENV: "test", PORT: String(API_PORT), WEB_ORIGIN: `http://localhost:${WEB_PORT}`, MFA_REQUIRED: "true" };
 
 export default defineConfig({
   testDir: "./e2e-screens",
@@ -41,7 +42,7 @@ export default defineConfig({
     {
       command: `corepack pnpm exec next dev -p ${WEB_PORT}`,
       url: `http://localhost:${WEB_PORT}/login`,
-      env: { API_ORIGIN: `http://localhost:${API_PORT}` },
+      env: { API_ORIGIN: `http://localhost:${API_PORT}`, PM_DEV_KEEP_PAGES: "1" },
       reuseExistingServer: false,
       timeout: 180_000,
     },

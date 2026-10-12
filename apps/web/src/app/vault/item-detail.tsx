@@ -1,9 +1,10 @@
 "use client";
 
+import { EntityIcon } from "@/components/entity-icon";
 import type { TemplateDef } from "@pm/crypto";
 import { Check, Copy, Eye, EyeOff, FileText, FolderOpen, History, KeyRound, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import { Avatar, Badge, TabStrip, copySecret } from "@/components/ui";
+import { Badge, TabStrip, copySecret } from "@/components/ui";
 import { expiryState, folderPath, isSecret, type FolderRow, type ItemRow } from "@/lib/items";
 
 interface FieldView {
@@ -77,7 +78,7 @@ export function ItemDetail({
   return (
     <div className="space-y-4 p-4" aria-label={`Details of ${row.data.title}`} role="region">
       <div className="flex items-start gap-3">
-        <Avatar name={row.data.title} size="lg" />
+        <EntityIcon icon={row.data.icon} name={row.data.title} size="lg" />
         <div className="min-w-0 flex-1">
           <h3 className="break-words text-base font-semibold leading-tight tracking-tight">{row.data.title}</h3>
           <p className="mt-0.5 text-xs text-muted">

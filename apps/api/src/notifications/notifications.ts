@@ -16,6 +16,8 @@ export type NotificationKind =
   | "security.mfa_disabled"
   | "security.passkey_added"
   | "security.passkey_removed"
+  | "security.mfa_reset_by_admin"
+  | "security.passkeys_reset_by_admin"
   | "escrow.enabled"
   | "escrow.disabled"
   | "escrow.enrolled"

@@ -15,6 +15,9 @@ export interface AutoLockPrefs {
 export const DEFAULT_AUTOLOCK: AutoLockPrefs = { minutes: 5, lockWhenHidden: false, hiddenMinutes: 1 };
 export const AUTOLOCK_MINUTES = [1, 5, 15, 30, 60] as const;
 export const HIDDEN_MINUTES = [1, 5, 15] as const;
+/** Why the vault locked by itself, so the unlock screen can say so. */
+export type LockReason = { why: "idle"; minutes: number } | { why: "hidden" } | { why: "manual" };
+
 /** How long before locking the warning appears. */
 export const WARN_SECONDS = 30;
 const KEY = "pm.autolock";
@@ -64,7 +67,7 @@ export interface AutoLock {
 }
 
 /** Idle and background locking. The keys live only in this tab's memory, so locking is a browser-side decision. */
-export function useAutoLock(unlocked: boolean, lock: () => void): AutoLock {
+export function useAutoLock(unlocked: boolean, lock: (reason: LockReason) => void): AutoLock {
   const [prefs, setPrefsState] = useState<AutoLockPrefs>(DEFAULT_AUTOLOCK);
   const [policyMax, setPolicyMax] = useState<number | null>(null);
   const [warning, setWarning] = useState<number | null>(null);
@@ -120,17 +123,17 @@ export function useAutoLock(unlocked: boolean, lock: () => void): AutoLock {
       else {
         const tooLong = hiddenTooLong(Date.now());
         hiddenSince.current = null;
-        if (tooLong) lock();
+        if (tooLong) lock({ why: "hidden" });
         else bump();
       }
     };
     const tick = setInterval(() => {
       const now = Date.now();
-      if (hiddenTooLong(now)) return lock();
+      if (hiddenTooLong(now)) return lock({ why: "hidden" });
       const m = effectiveMinutes(prefsRef.current, policyRef.current);
       if (m <= 0) return setWarning(null);
       const left = m * 60_000 - (now - last.current);
-      if (left <= 0) return lock();
+      if (left <= 0) return lock({ why: "idle", minutes: m });
       setWarning(left <= WARN_SECONDS * 1000 ? Math.ceil(left / 1000) : null);
     }, 1000);
     const events = ["pointerdown", "keydown", "wheel", "touchstart"] as const;

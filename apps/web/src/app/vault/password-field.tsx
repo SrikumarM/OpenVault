@@ -7,13 +7,15 @@ import {
   generatePassphrase,
   generatePassword,
   passphraseEntropyBits,
+  poolSize,
   type GeneratorOptions,
   type PassphraseOptions,
 } from "@pm/crypto";
 import { Dices, Eye, EyeOff, SlidersHorizontal } from "lucide-react";
-import { useEffect, useState } from "react";
+import { clsx } from "clsx";
+import { useEffect, useId, useState } from "react";
 import { StrengthMeter } from "@/components/strength-meter";
-import { Button, inputClass } from "@/components/ui";
+import { Button, FieldRow, IconButton, hintId, inputClass } from "@/components/ui";
 
 export interface GeneratorSettings {
   mode: "password" | "passphrase";
@@ -24,13 +26,18 @@ type Settings = GeneratorSettings;
 export const GENERATOR_DEFAULTS: Settings = { mode: "password", password: DEFAULT_GENERATOR, passphrase: DEFAULT_PASSPHRASE };
 const KEY = "pm.generator";
 
+/** The longest password the options allow: 64, or fewer when no character may repeat. */
+export const maxLength = (o: GeneratorOptions): number => (o.unique ? Math.min(64, poolSize(o)) : 64);
+/** Keeps the length possible after an option changed (fewer characters to choose from without repeats). */
+export const fitLength = (o: GeneratorOptions): GeneratorOptions => ({ ...o, length: Math.min(o.length, maxLength(o)) });
+
 /** Generator options remembered on this device. */
 export function loadGenerator(): Settings {
   try {
     const raw = window.localStorage.getItem(KEY);
     if (raw) {
       const s = JSON.parse(raw) as Partial<Settings>;
-      return { mode: s.mode === "passphrase" ? "passphrase" : "password", password: { ...DEFAULT_GENERATOR, ...s.password }, passphrase: { ...DEFAULT_PASSPHRASE, ...s.passphrase } };
+      return { mode: s.mode === "passphrase" ? "passphrase" : "password", password: fitLength({ ...DEFAULT_GENERATOR, ...s.password }), passphrase: { ...DEFAULT_PASSPHRASE, ...s.passphrase } };
     }
   } catch {
     /* storage unavailable: defaults are fine */
@@ -46,19 +53,21 @@ export function saveGenerator(s: Settings): void {
   }
 }
 
-export function makeSecret(s: Settings): { value: string; bits: number } {
+/** A new secret from the options, or why the options cannot make one (never a silent fallback to other options). */
+export function makeSecret(s: Settings): { value: string; bits: number; error?: undefined } | { value?: undefined; bits?: undefined; error: string } {
   try {
     return s.mode === "passphrase"
       ? { value: generatePassphrase(s.passphrase), bits: passphraseEntropyBits(s.passphrase) }
       : { value: generatePassword(s.password), bits: entropyBits(s.password) };
-  } catch {
-    return { value: generatePassword(DEFAULT_GENERATOR), bits: entropyBits(DEFAULT_GENERATOR) };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "These options cannot make a password." };
   }
 }
 
 /**
  * A password input with a one-click generator (remembers your options on this device), a passphrase mode, a strength
- * guide and a show/hide toggle. Options never leave the browser.
+ * guide and a show/hide toggle. Options never leave the browser. Without `generate` it is only a masked field with its
+ * eye (a hidden template field that is not a password).
  */
 export function PasswordField({
   label,
@@ -67,6 +76,7 @@ export function PasswordField({
   required,
   hint,
   masked = false,
+  generate: canGenerate = true,
 }: {
   label: string;
   value: string;
@@ -75,11 +85,15 @@ export function PasswordField({
   hint?: string;
   /** Hide the characters until the eye is toggled (used for secret template fields). */
   masked?: boolean;
+  /** Offer the generator (on by default). */
+  generate?: boolean;
 }) {
+  const id = useId();
   const [settings, setSettings] = useState<Settings>(GENERATOR_DEFAULTS);
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(!masked);
   const [bits, setBits] = useState<number | undefined>();
+  const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => setSettings(loadGenerator()), []);
 
   function save(next: Settings) {
@@ -88,6 +102,8 @@ export function PasswordField({
   }
   function generate(s = settings) {
     const g = makeSecret(s);
+    if (g.error !== undefined) return setProblem(g.error);
+    setProblem(null);
     onChange(g.value);
     setBits(g.bits);
     setShown(true);
@@ -96,43 +112,53 @@ export function PasswordField({
   const pp = settings.passphrase;
   const num = (v: string, min: number, max: number, fallback: number) => Math.min(max, Math.max(min, Number.parseInt(v, 10) || fallback));
 
+  const shownHint = hint ?? (canGenerate && !value ? `Generator: ${settings.mode === "passphrase" ? passphraseEntropyBits(pp) : entropyBits(p)} bits` : undefined);
+
   return (
     <div>
-      <div className="flex items-end gap-2">
-        <label className="block flex-1 space-y-1.5">
-          <span className="text-sm font-medium text-ink">{label}</span>
+      {/* label on top, then the input and its buttons on one centred row, then the hint: nothing below the input can push
+          the buttons out of line with it */}
+      <FieldRow id={id} label={label} hint={shownHint}>
+        <div className="relative min-w-0 flex-1">
           <input
+            id={id}
             type={shown ? "text" : "password"}
             autoComplete="off"
             spellCheck={false}
             required={required}
-            className={inputClass + " font-mono"}
+            aria-describedby={shownHint ? hintId(id) : undefined}
+            className={clsx(inputClass, "font-mono", masked && "pr-11")}
             value={value}
             onChange={(e) => {
               setBits(undefined);
               onChange(e.target.value);
             }}
           />
-          {(hint || !value) && <span className="block text-xs text-muted">{hint ?? `Generator: ${settings.mode === "passphrase" ? passphraseEntropyBits(pp) : entropyBits(p)} bits`}</span>}
-        </label>
-        {masked && (
-          <button type="button" aria-label={shown ? `Hide ${label}` : `Show ${label}`} onClick={() => setShown(!shown)} className="mb-px grid h-[38px] w-9 shrink-0 place-items-center rounded-lg border border-line bg-panel text-muted hover:bg-brand-soft hover:text-brand">
-            {shown ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
-          </button>
+          {masked && (
+            <button
+              type="button"
+              aria-label={shown ? `Hide ${label}` : `Show ${label}`}
+              onClick={() => setShown(!shown)}
+              className="absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-muted transition hover:bg-line/60 hover:text-ink"
+            >
+              {shown ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
+            </button>
+          )}
+        </div>
+        {canGenerate && (
+          <>
+            <Button type="button" variant="soft" icon={Dices} onClick={() => generate()}>
+              Generate
+            </Button>
+            <IconButton label={`Generator options for ${label}`} icon={SlidersHorizontal} active={open} aria-expanded={open} onClick={() => setOpen(!open)} />
+          </>
         )}
-        <Button type="button" variant="soft" icon={Dices} onClick={() => generate()}>
-          Generate
-        </Button>
-        <button
-          type="button"
-          aria-label={`Generator options for ${label}`}
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className={`mb-px grid h-[38px] w-9 shrink-0 place-items-center rounded-lg border transition ${open ? "border-brand bg-brand-soft text-brand" : "border-line bg-panel text-muted hover:bg-brand-soft hover:text-brand"}`}
-        >
-          <SlidersHorizontal className="h-4 w-4" aria-hidden />
-        </button>
-      </div>
+      </FieldRow>
+      {problem && (
+        <p role="alert" className="mt-1.5 text-xs text-danger">
+          {problem}
+        </p>
+      )}
       <StrengthMeter password={value} bits={bits} />
 
       {open && (
@@ -164,10 +190,10 @@ export function PasswordField({
                   type="range"
                   aria-label="Generated length"
                   min={8}
-                  max={64}
+                  max={maxLength(p)}
                   value={p.length}
                   onChange={(e) => {
-                    const next = { ...settings, password: { ...p, length: num(e.target.value, 8, 64, 20) } };
+                    const next = { ...settings, password: { ...p, length: num(e.target.value, 8, maxLength(p), 20) } };
                     save(next);
                     generate(next);
                   }}
@@ -183,6 +209,7 @@ export function PasswordField({
                     ["digits", "0-9"],
                     ["symbols", "!@#"],
                     ["excludeAmbiguous", "No look-alikes"],
+                    ["unique", "No repeated characters"],
                   ] as const
                 ).map(([k, text]) => (
                   <label key={k} className="flex items-center gap-1.5">
@@ -191,7 +218,8 @@ export function PasswordField({
                       className="accent-brand"
                       checked={p[k]}
                       onChange={(e) => {
-                        const np = { ...p, [k]: e.target.checked };
+                        // fewer characters to choose from can shorten the longest possible password
+                        const np = fitLength({ ...p, [k]: e.target.checked });
                         // keep at least one character class selected
                         if (!np.lower && !np.upper && !np.digits && !np.symbols) return;
                         const next = { ...settings, password: np };
