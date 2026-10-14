@@ -57,6 +57,8 @@ export interface AutoLock {
   setPrefs(p: AutoLockPrefs): void;
   /** The organization's upper limit in minutes, or null. */
   policyMax: number | null;
+  /** The organization locks tabs that were in the background this long (minutes), for everyone; or null. */
+  backgroundMax: number | null;
   reloadPolicy(): Promise<void>;
   /** Seconds until the vault locks, once it is close; otherwise null. */
   warning: number | null;
@@ -66,10 +68,23 @@ export interface AutoLock {
   lockAt(): number | null;
 }
 
+/**
+ * How long a tab may stay in the background before it locks: the person's choice, but never longer than the
+ * organization's (which also turns it on for everyone). Null: never by itself.
+ */
+export function effectiveHiddenMinutes(p: AutoLockPrefs, orgMax: number | null): number | null {
+  const own = p.lockWhenHidden ? p.hiddenMinutes : null;
+  if (orgMax === null || orgMax <= 0) return own;
+  return own === null ? orgMax : Math.min(own, orgMax);
+}
+
 /** Idle and background locking. The keys live only in this tab's memory, so locking is a browser-side decision. */
 export function useAutoLock(unlocked: boolean, lock: (reason: LockReason) => void): AutoLock {
   const [prefs, setPrefsState] = useState<AutoLockPrefs>(DEFAULT_AUTOLOCK);
   const [policyMax, setPolicyMax] = useState<number | null>(null);
+  const [backgroundMax, setBackgroundMax] = useState<number | null>(null);
+  const backgroundRef = useRef(backgroundMax);
+  backgroundRef.current = backgroundMax;
   const [warning, setWarning] = useState<number | null>(null);
   const prefsRef = useRef(prefs);
   const policyRef = useRef(policyMax);
@@ -82,7 +97,9 @@ export function useAutoLock(unlocked: boolean, lock: (reason: LockReason) => voi
 
   const reloadPolicy = useCallback(async () => {
     try {
-      setPolicyMax((await api<{ maxIdleLockMinutes: number | null }>("GET", "/policy")).maxIdleLockMinutes);
+      const p = await api<{ maxIdleLockMinutes: number | null; backgroundLockMinutes?: number | null }>("GET", "/policy");
+      setPolicyMax(p.maxIdleLockMinutes);
+      setBackgroundMax(p.backgroundLockMinutes ?? null);
     } catch {
       /* keep what we had */
     }
@@ -115,8 +132,8 @@ export function useAutoLock(unlocked: boolean, lock: (reason: LockReason) => voi
       setWarning((w) => (w === null ? w : null));
     };
     const hiddenTooLong = (now: number) => {
-      const p = prefsRef.current;
-      return p.lockWhenHidden && hiddenSince.current !== null && now - hiddenSince.current >= p.hiddenMinutes * 60_000;
+      const m = effectiveHiddenMinutes(prefsRef.current, backgroundRef.current);
+      return m !== null && hiddenSince.current !== null && now - hiddenSince.current >= m * 60_000;
     };
     const onVisibility = () => {
       if (document.hidden) hiddenSince.current = Date.now();
@@ -151,5 +168,5 @@ export function useAutoLock(unlocked: boolean, lock: (reason: LockReason) => voi
     return unlocked && m > 0 ? last.current + m * 60_000 : null;
   }, [unlocked]);
 
-  return { prefs, setPrefs, policyMax, reloadPolicy, warning, stay, lockAt };
+  return { prefs, setPrefs, policyMax, backgroundMax, reloadPolicy, warning, stay, lockAt };
 }

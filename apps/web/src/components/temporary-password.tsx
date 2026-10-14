@@ -9,6 +9,8 @@ import { api, ApiError } from "@/lib/api";
 import { Modal } from "./modal";
 import { PasswordChecklist } from "./password-rules";
 import { Button, ErrorText, Notice, inputClass } from "./ui";
+import { formatWith, timeZoneInfo } from "@/lib/format";
+import { currentBranding } from "@/lib/branding";
 
 /** How the administrator picks a temporary password: one made here, or one they type. */
 export interface TemporaryChoice {
@@ -37,7 +39,7 @@ export async function prepareTemporary(choice: TemporaryChoice, email: string) {
   // 16 characters from all four kinds, without look-alikes such as 0/O and 1/l, so it can be read out or typed.
   const password = choice.mode === "auto" ? generatePassword({ length: 16, excludeAmbiguous: true }) : choice.custom;
   if (choice.mode === "custom") {
-    const problem = passwordProblem(password, email);
+    const problem = passwordProblem(password, email, currentBranding().passwordMinLength);
     if (problem) throw new Error(problem);
   }
   return { password, payload: { ...(await newAccountPassword(password)), mustChange: choice.mustChange } };
@@ -134,9 +136,11 @@ export function SignInDetails({ issued, onDone }: { issued: IssuedPassword; onDo
     setCopied(what);
     setTimeout(() => setCopied((c) => (c === what ? null : c)), 2000);
   };
-  const until = new Date(issued.expiresAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const tz = timeZoneInfo(currentBranding().timeZone, issued.expiresAt);
+  // the zone goes with the time: the person reading this may be elsewhere (ADR-016)
+  const until = `${formatWith(issued.expiresAt, { dateStyle: "medium", timeStyle: "short" })} (${tz.zone}, ${tz.offset})`;
   const instructions = [
-    "You have an account on Open Vault.",
+    `You have an account on ${currentBranding().appName}.`,
     `Sign in at: ${url}`,
     `Email: ${issued.email}`,
     "Your administrator gives you a temporary password separately.",

@@ -10,6 +10,7 @@ import { useDialogs } from "@/components/dialogs";
 import { folderPath, type LoginData, type VaultData } from "@/lib/items";
 import { folderRestorePlan, restorePlan } from "@/lib/restore";
 import { RestoreDialog, type RestoreTo } from "./restore-dialog";
+import { When } from "@/components/time-zone";
 
 interface BinItem {
   id: string;
@@ -122,7 +123,7 @@ export function TrashPanel({
   }
   async function restoreItemTo(i: Item, to: RestoreTo, chain: { name: string }[] | null) {
     const body = to.kind === "chain" ? { withFolders: true } : { folderId: to.kind === "folder" ? to.folderId : null };
-    const label = to.kind === "chain" ? (chain ?? []).map((c) => c.name).join(" / ") : to.kind === "folder" ? to.label : `the top level of ${vault.meta.name}`;
+    const label = to.kind === "chain" ? (chain ?? []).map((c) => c.name).join(" / ") : to.kind === "folder" ? to.label : `All items in ${vault.meta.name}`;
     if (await act(() => api("POST", `/items/${i.id}/restore`, body), `Restored "${title(i)}" to ${label}.`)) setRestoring(null);
   }
   function restoreFolder(f: Fold) {
@@ -131,12 +132,12 @@ export function TrashPanel({
     void act(() => api("POST", `/folders/${f.id}/restore`), `Restored the folder "${f.name}".`);
   }
   async function restoreFolderTo(f: Fold, to: RestoreTo) {
-    const where = to.kind === "chain" ? " with the folders above it" : " to the top level";
+    const where = to.kind === "chain" ? " with the folders above it" : " to All items";
     if (await act(() => api("POST", `/folders/${f.id}/restore`, to.kind === "chain" ? { withFolders: true } : {}), `Restored the folder "${f.name}"${where}.`)) setRestoring(null);
   }
 
   const where = (id: string | null) => {
-    if (!id) return "the top level";
+    if (!id) return "All items";
     if (live.has(id)) return folderPath(live, id);
     const binned = folders.find((f) => f.id === id);
     return binned ? `${binned.name} (in the bin)` : "a folder erased for good";
@@ -153,7 +154,12 @@ export function TrashPanel({
     const days = Math.max(0, Math.ceil(retention - (Date.now() - new Date(deletedAt).getTime()) / DAY));
     return `${days} ${days === 1 ? "day" : "days"} left`;
   };
-  const meta = (when: string, by: string | null) => `Deleted ${new Date(when).toLocaleString()}${by ? ` by ${by}` : ""} · ${left(when)}`;
+  const meta = (when: string, by: string | null) => (
+    <>
+      Deleted <When at={when} />
+      {by ? ` by ${by}` : ""} · {left(when)}
+    </>
+  );
 
   if (items === null) return <p className="text-sm text-muted">Loading…</p>;
   return (

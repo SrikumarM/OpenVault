@@ -7,6 +7,7 @@ import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { AuthedRequest, SessionGuard } from "./guards";
 import { SESSION_COOKIE } from "./session.service";
+import { SettingsService } from "../settings/settings.service";
 
 /**
  * "Where am I signed in?" People can see their own sessions and, with `account.sessions.manage` (own scope), end any of
@@ -21,6 +22,7 @@ export class SessionsController {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly settings: SettingsService,
   ) {}
 
   @Get("auth/sessions")
@@ -79,7 +81,9 @@ export class SessionsController {
   @Get("policy")
   async policy() {
     const s = await this.prisma.instanceSettings.findUnique({ where: { id: 1 } });
-    return { maxIdleLockMinutes: s?.maxIdleLockMinutes ?? null };
+    const background = await this.settings.get<number>("security.background_lock_minutes");
+    // backgroundLockMinutes: when set, everyone's tab locks after that long in the background (ADR-015)
+    return { maxIdleLockMinutes: s?.maxIdleLockMinutes ?? null, backgroundLockMinutes: background > 0 ? background : null };
   }
 
   @Put("settings/security")

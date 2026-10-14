@@ -45,8 +45,46 @@
   --tint-plum: 122 78 126;
   --tint-rust: 160 81 58;
 }
+/* Dark: chosen (data-theme="dark"), or the device's choice when nobody picked light. The organization sets the
+ * default and each person may override it (Settings → Branding and display, Preferences). */
+:root[data-theme="dark"] {
+  --bg: 11 15 20;
+  --panel: 19 25 33;
+  --raised: 26 34 44;
+  --line: 36 47 59;
+  --ink: 232 237 242;
+  --muted: 148 161 175;
+  --brand: 70 204 162;
+  --brand-2: 52 180 141;
+  --brand-soft: 20 52 44;
+  --on-brand: 6 22 17;
+  --fuchsia: 70 204 162;
+  --accent: 120 166 222;
+  --danger: 240 124 108;
+  --danger-soft: 64 28 24;
+  --ok: 92 208 150;
+  --ok-soft: 18 46 33;
+  --warn: 220 178 90;
+  --brass: 220 178 90;
+  --warn-soft: 56 45 20;
+  --info: 124 170 226;
+  --info-soft: 22 36 54;
+  --shadow: 0 0 0;
+  --rail: 15 20 27;
+  --rail-2: 24 32 42;
+  --rail-3: 34 45 58;
+  --rail-ink: 232 237 242;
+  --rail-muted: 138 152 167;
+  --rail-line: 34 44 56;
+  --tint-slate: 138 155 170;
+  --tint-teal: 92 177 184;
+  --tint-moss: 140 176 100;
+  --tint-ochre: 205 163 76;
+  --tint-plum: 175 128 179;
+  --tint-rust: 211 128 102;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: 11 15 20;
     --panel: 19 25 33;
     --raised: 26 34 44;
@@ -87,6 +125,100 @@
 html {
   color-scheme: light dark;
 }
+html[data-theme="light"] {
+  color-scheme: light;
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+/* Every font has its own variable (so Settings can show each one); --font-ui is the one in use. */
+html {
+  --font-ui: var(--font-atkinson);
+}
+/* Interface font (Settings → Branding and display). Atkinson Hyperlegible is the default; codes keep their mono font. */
+html[data-font="inter"] {
+  --font-ui: var(--font-inter);
+}
+html[data-font="figtree"] {
+  --font-ui: var(--font-figtree);
+}
+html[data-font="plus-jakarta"] {
+  --font-ui: var(--font-plus-jakarta);
+}
+html[data-font="manrope"] {
+  --font-ui: var(--font-manrope);
+}
+html[data-font="dm-sans"] {
+  --font-ui: var(--font-dm-sans);
+}
+html[data-font="outfit"] {
+  --font-ui: var(--font-outfit);
+}
+html[data-font="sora"] {
+  --font-ui: var(--font-sora);
+}
+html[data-font="urbanist"] {
+  --font-ui: var(--font-urbanist);
+}
+html[data-font="lexend"] {
+  --font-ui: var(--font-lexend);
+}
+html[data-font="ibm-plex"] {
+  --font-ui: var(--font-ibm-plex);
+}
+html[data-font="space-grotesk"] {
+  --font-ui: var(--font-space-grotesk);
+}
+html[data-font="geist"] {
+  --font-ui: var(--font-geist);
+}
+html[data-font="poppins"] {
+  --font-ui: var(--font-poppins);
+}
+html[data-font="montserrat"] {
+  --font-ui: var(--font-montserrat);
+}
+html[data-font="work-sans"] {
+  --font-ui: var(--font-work-sans);
+}
+html[data-font="rubik"] {
+  --font-ui: var(--font-rubik);
+}
+html[data-font="nunito-sans"] {
+  --font-ui: var(--font-nunito-sans);
+}
+html[data-font="source-sans"] {
+  --font-ui: var(--font-source-sans);
+}
+html[data-font="albert-sans"] {
+  --font-ui: var(--font-albert-sans);
+}
+html[data-font="onest"] {
+  --font-ui: var(--font-onest);
+}
+html[data-font="instrument-sans"] {
+  --font-ui: var(--font-instrument-sans);
+}
+html[data-font="system"] {
+  --font-ui: ui-sans-serif, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+}
+/* Compact density: every size given in rem (fields, buttons, gaps, text) shrinks together. */
+html[data-density="compact"] {
+  font-size: 14px;
+}
+/*
+ * Laptops (ADR-015). A 1920×1080 laptop at 150 % scaling is a 1280×~650 window; at 125 %, 1536×~730. Big monitors at
+ * 100 % are wider and taller. On the smaller windows every size given in rem steps down one notch, so a page shows
+ * about as much as on a monitor; compact steps down with it.
+ */
+@media (max-width: 1440px), (max-height: 760px) {
+  html {
+    font-size: 15px;
+  }
+  html[data-density="compact"] {
+    font-size: 13.5px;
+  }
+}
 body {
   @apply bg-bg font-sans text-ink antialiased;
   font-feature-settings: "ss01", "tnum" 0;
@@ -116,6 +248,18 @@ h3 {
   .rail-scroll {
     scrollbar-width: thin;
     scrollbar-color: rgb(var(--rail-3)) transparent;
+    /* the menu fades at its edges, so a cut-off row reads as "more this way" */
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 10px, #000 calc(100% - 14px), transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 10px, #000 calc(100% - 14px), transparent);
+  }
+  /* icon-only rail: no scrollbar (and no arrow buttons) in a 76px column; it still scrolls by wheel, touch and keys */
+  @media (min-width: 1024px) {
+    .rail-scroll-hidden {
+      scrollbar-width: none;
+    }
+    .rail-scroll-hidden::-webkit-scrollbar {
+      display: none;
+    }
   }
   /* A surface on the canvas: lifted by shadow, outlined by a ring so it holds its edge in dark mode too. */
   .surface {

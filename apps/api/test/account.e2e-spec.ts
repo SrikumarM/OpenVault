@@ -84,7 +84,9 @@ describe("your account: self-service (own) versus administration (any)", () => {
       expect(role.permissions).toContain(p);
       expect(role.editable).toContain(p);
     }
-    expect(role.editable!.every((p) => p.startsWith("account.") || p.startsWith("templates."))).toBe(true); // self-service, and template files
+    // self-service, template files, menus, your own Overview, creating vaults, the Generator and keys (ADR-018)
+    expect(role.editable!.every((p) => /^(account\.|templates\.|item\.|generator\.)/.test(p) || p.endsWith(".menu.view") || p === "dashboard.view.own" || p === "vault.create")).toBe(true);
+    expect(role.editable).not.toContain("preferences.read");
     expect(catalog.find((c) => c.key === "account.passkeys.manage")).toMatchObject({ own: true, counterpart: "member.reset_passkeys" });
     expect(catalog.find((c) => c.key === "account.password.change")).toMatchObject({ own: true, counterpart: null });
     // the retired permissions are gone
@@ -140,7 +142,7 @@ describe("your account: self-service (own) versus administration (any)", () => {
   it("only the self-service part of a built-in role can change", async () => {
     await confirm(owner);
     const { role } = await memberRole(owner);
-    expect(code(await as(owner).write("patch", `/roles/${role.id}`).send({ permissions: role.permissions.filter((p) => p !== "dashboard.view") }).expect(403))).toBe("SYSTEM_ROLE");
+    expect(code(await as(owner).write("patch", `/roles/${role.id}`).send({ permissions: role.permissions.filter((p) => p !== "preferences.read") }).expect(403))).toBe("SYSTEM_ROLE");
     expect(code(await as(owner).write("patch", `/roles/${role.id}`).send({ permissions: [...role.permissions, "member.read"] }).expect(403))).toBe("SYSTEM_ROLE");
     expect(code(await as(owner).write("patch", `/roles/${role.id}`).send({ name: "Everyone", permissions: role.permissions }).expect(403))).toBe("SYSTEM_ROLE");
     // the change is audited and refreshes everyone's menu

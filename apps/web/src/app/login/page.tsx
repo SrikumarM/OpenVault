@@ -5,14 +5,20 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { FirstSignIn, type FirstSignInDetails } from "@/components/first-sign-in";
 import { MfaEnroll, type EnrollDetails } from "@/components/mfa-enroll";
+import { Check, MonitorCheck } from "lucide-react";
 import { Button, Card, Centered, ErrorText, Field, Notice } from "@/components/ui";
+import { formatDate } from "@/lib/format";
+import { readLanding } from "@/lib/landing";
 import { ApiError } from "@/lib/api";
 import { passkeySignInSupported } from "@/lib/webauthn-prf";
 import { endedMessage, useSession } from "@/lib/session";
 
 export default function Login() {
   const router = useRouter();
-  const { status, email, login, completeEnrollment, loginWithPasskey, signInWithPasskey, unlock, logout, separatePassphrase, ended, locked: lockedBy } = useSession();
+  const { status, email, login, completeEnrollment, loginWithPasskey, signInWithPasskey, completePasskeyMfa, answerTrustOffer, trustOffer, unlock, logout, separatePassphrase, ended, locked: lockedBy } = useSession();
+  // A passkey sign-in that also wants the code from the authenticator app (unless this browser is trusted).
+  const [passkeyCode, setPasskeyCode] = useState(false);
+  const [trustBusy, setTrustBusy] = useState(false);
   // Right password, no second factor yet: set one up here before the session starts (and stay for the backup codes).
   const [enroll, setEnroll] = useState<{ email: string; password: string; details: EnrollDetails } | null>(null);
   // Right temporary password from an administrator: the account is set up here first (and stays for the Recovery Key).
@@ -27,8 +33,9 @@ export default function Login() {
   useEffect(() => setCanPasskey(passkeySignInSupported()), []);
 
   useEffect(() => {
-    if (status === "unlocked" && !enroll && !first) router.replace("/vault");
-  }, [status, router, enroll, first]);
+    // "Trust this browser?" is answered first, then the app opens.
+    if (status === "unlocked" && !enroll && !first && !trustOffer) router.replace(readLanding());
+  }, [status, router, enroll, first, trustOffer]);
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -84,8 +91,31 @@ export default function Login() {
     setError(null);
     try {
       await signInWithPasskey(who);
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "PASSKEY_MFA_REQUIRED") {
+        setPasskeyCode(true);
+        return;
+      }
       setError("That passkey could not sign you in. Use your account password instead.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** The code after a passkey: the passkey proved who you are, the code is the second step. */
+  async function submitPasskeyCode(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await completePasskeyMfa(String(new FormData(e.currentTarget).get("totp") ?? "").trim());
+      setPasskeyCode(false);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "TICKET_EXPIRED") {
+        setPasskeyCode(false);
+        return setError(err.message);
+      }
+      setError(err instanceof ApiError && err.code === "INVALID_CODE" ? "Invalid verification code" : err instanceof ApiError ? err.message : "That did not work");
     } finally {
       setBusy(false);
     }
@@ -119,11 +149,86 @@ export default function Login() {
             onVerify={(code) => completeEnrollment(enroll.details.ticket, code, enroll.password)}
             onDone={() => {
               setEnroll(null);
-              router.replace("/vault");
+              router.replace(readLanding());
             }}
             restart={() => setEnroll(null)}
           />
         </div>
+      </Centered>
+    );
+  }
+  if (trustOffer) {
+    const days = trustOffer.days;
+    const answer = async (yes: boolean) => {
+      setTrustBusy(true);
+      try {
+        await answerTrustOffer(yes);
+      } catch {
+        // not trusted: the next sign-in asks for the code, which is the safe side
+      } finally {
+        setTrustBusy(false);
+      }
+    };
+    return (
+      <Centered>
+        <Card title="Trust this browser?" icon={MonitorCheck}>
+          <div className="space-y-4 text-sm">
+            <p>
+              You signed in with your password and a code. If this is <strong>your own device</strong>, this browser can skip the code for the next{" "}
+              <strong>
+                {days} {days === 1 ? "day" : "days"}
+              </strong>
+              .
+            </p>
+            <ul className="space-y-1.5 text-muted">
+              <li className="flex gap-2">
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-ok" aria-hidden /> Your account password is still asked at every sign-in.
+              </li>
+              <li className="flex gap-2">
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-ok" aria-hidden /> Only this browser on this device is trusted, until {formatDate(Date.now() + days * 86_400_000)}.
+              </li>
+              <li className="flex gap-2">
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-ok" aria-hidden /> You can forget trusted browsers any time in Your account; changing your password does it too.
+              </li>
+            </ul>
+            <Notice tone="warn">Do not trust a shared or public computer.</Notice>
+            <div className="flex flex-col gap-2 sm:flex-row-reverse">
+              <Button className="sm:flex-1" loading={trustBusy} onClick={() => void answer(true)}>
+                Yes, trust for {days} {days === 1 ? "day" : "days"}
+              </Button>
+              <Button className="sm:flex-1" variant="ghost" disabled={trustBusy} onClick={() => void answer(false)}>
+                No, always ask for the code
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </Centered>
+    );
+  }
+  if (passkeyCode) {
+    return (
+      <Centered>
+        <Card title="Enter your code">
+          <form onSubmit={submitPasskeyCode} className="space-y-3">
+            <p className="text-sm text-muted">Your passkey was accepted. Enter the code from your authenticator app to finish signing in.</p>
+            <Field name="totp" label="Verification code" required autoFocus autoComplete="one-time-code" hint="From your authenticator app, or a backup code." />
+            <ErrorText error={error} />
+            <Button type="submit" className="w-full" loading={busy}>
+              Sign in
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              className="w-full"
+              onClick={() => {
+                setPasskeyCode(false);
+                setError(null);
+              }}
+            >
+              Back
+            </Button>
+          </form>
+        </Card>
       </Centered>
     );
   }
@@ -149,6 +254,13 @@ export default function Login() {
             required
             autoComplete={locked && separatePassphrase ? "off" : "current-password"}
             autoFocus={locked}
+            // Typed, not pasted (the organization's choice): pasting and dropping text here are turned off.
+            onPaste={(e) => {
+              e.preventDefault();
+              setError("Type your password: pasting is turned off on this page.");
+            }}
+            onDrop={(e) => e.preventDefault()}
+            hint="Type it in: pasting is turned off here."
           />
           {needCode && !locked && methods.includes("totp") && (
             <Field name="totp" label="Verification code" required autoFocus autoComplete="one-time-code" hint="From your authenticator app, or a backup code." />
@@ -162,6 +274,7 @@ export default function Login() {
               Use a passkey
             </Button>
           )}
+          {/* a passkey registered to unlock opens the vault, with or without a separate passphrase (ADR-015) */}
           {canPasskey && (
             <Button type="button" variant="ghost" className="w-full" disabled={busy} onClick={passkeyOnly}>
               {locked ? "Unlock with a passkey" : "Sign in with a passkey"}

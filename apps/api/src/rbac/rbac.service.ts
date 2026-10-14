@@ -15,6 +15,15 @@ export interface GivenRole {
   permissions: string[];
 }
 
+/**
+ * Nodes the browser decides (the server never sees a password, so it cannot stop it being shown or copied): they need
+ * `item.read`, and disappear when the person is denied the stricter permission named here (ADR-017).
+ */
+const DENIED_HIDES: Record<string, string> = {
+  "vault.items.action.view_decrypted": "item.reveal",
+  "vault.items.action.copy": "item.copy",
+};
+
 export interface ManifestNode {
   key: string;
   type: "MENU" | "SUBMENU" | "TAB" | "ACTION";
@@ -159,8 +168,12 @@ export class RbacService implements OnModuleInit {
     ]);
     const vaultNeeded = [...new Set(rows.filter((r) => r.scope === "VAULT" && r.permission && !r.permission.endsWith(".menu.view")).map((r) => r.permission!))];
     const inVault = vaultId ? await this.access.vaultPermissions(userId, vaultId, vaultNeeded) : new Set<string>();
+    const denied = await this.access.orgDenied(userId, [...new Set(Object.values(DENIED_HIDES))]);
+    const caps = await this.access.itemCapabilities(userId);
 
     const allowedByPermission = (r: Resource): boolean => {
+      const stricter = DENIED_HIDES[r.key];
+      if (stricter && (denied.has(stricter) || (caps && !caps.has(stricter)))) return false;
       if (!r.permission) return true;
       if (r.scope === "VAULT" && !r.permission.endsWith(".menu.view")) return inVault.has(r.permission);
       return org.has(r.permission);

@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { StrengthMeter } from "@/components/strength-meter";
-import { Button, PageHeader, copySecret } from "@/components/ui";
+import { Button, PageHeader, copySecret, clipboardNote } from "@/components/ui";
 import { GENERATOR_DEFAULTS, fitLength, loadGenerator, makeSecret, maxLength, saveGenerator, type GeneratorSettings } from "../vault/password-field";
 import { useSession } from "@/lib/session";
 
@@ -81,7 +81,7 @@ export default function GeneratorPage() {
             </Button>
           </div>
           <StrengthMeter password={out.value} bits={out.bits} />
-          {copied && <p className="text-xs text-ok">Copied. The clipboard is cleared in 30 seconds.</p>}
+          {copied && <p className="text-xs text-ok">Copied. {clipboardNote()}</p>}
         </div>
 
         <div className="grid gap-6 p-5 lg:grid-cols-[14rem_1fr]">

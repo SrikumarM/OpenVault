@@ -9,19 +9,12 @@ import { Button, ErrorText, Notice, PageHeader, inputClass } from "@/components/
 import { api, ApiError } from "@/lib/api";
 import { AUDIT_CATEGORIES, describeAction } from "@/lib/audit-actions";
 import { useSession } from "@/lib/session";
-import { RetentionCard } from "./retention";
+import { Pagination, PER_PAGE } from "./pagination";
+import { formatDateTime } from "@/lib/format";
+import { TimeZoneTag } from "@/components/time-zone";
+import { AuditEventDetails, type AuditEventFull } from "./event-details";
 
-interface AuditEvent {
-  seq: string;
-  at: string;
-  actor: string | null;
-  action: string;
-  resource: string | null;
-  resourceLabel: string | null;
-  outcome: "success" | "failure" | "denied";
-  ip: string | null;
-  detail: unknown;
-}
+type AuditEvent = AuditEventFull;
 
 /** The filters, as they appear in the page address (so a filtered view can be bookmarked or linked to). */
 interface Filters {
@@ -36,7 +29,7 @@ interface Filters {
 const NONE: Filters = { actor: "", category: "", outcome: "", from: "", to: "", resource: "", order: "desc" };
 
 /** Reads the filters from the address. `action=` (a raw prefix list, as the dashboard links) is matched to a category or kept. */
-function fromUrl(): Filters & { action: string } {
+function fromUrl(): Filters & { action: string; page: number; per: number } {
   const p = new URLSearchParams(window.location.search);
   const outcome = p.get("outcome");
   return {
@@ -48,6 +41,8 @@ function fromUrl(): Filters & { action: string } {
     resource: p.get("resource") ?? "",
     order: p.get("order") === "asc" ? "asc" : "desc",
     action: p.get("action") ?? "",
+    page: Math.max(1, Number(p.get("page")) || 1),
+    per: PER_PAGE.includes(Number(p.get("per"))) ? Number(p.get("per")) : 50,
   };
 }
 
@@ -75,7 +70,11 @@ export default function Audit() {
   const [ready, setReady] = useState(false);
   const [people, setPeople] = useState<string[]>([]);
   const [events, setEvents] = useState<AuditEvent[]>([]);
-  const [more, setMore] = useState(false);
+  // Page by page: the page and how many per page are in the address with the filters.
+  const [page, setPage] = useState(1);
+  const [per, setPer] = useState(50);
+  const [total, setTotal] = useState(0);
+  const [pages, setPages] = useState(1);
   const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [integrity, setIntegrity] = useState<{ ok: boolean; text: string } | null>(null);
@@ -85,8 +84,10 @@ export default function Audit() {
   }, [status, router]);
   useEffect(() => {
     const u = fromUrl();
-    const { action, ...rest } = u;
+    const { action, page: p, per: n, ...rest } = u;
     setF(rest);
+    setPage(p);
+    setPer(n);
     setActorDraft(rest.actor);
     setRawAction(action);
     setReady(true);
@@ -116,18 +117,20 @@ export default function Audit() {
   );
 
   const load = useCallback(
-    async (cursor?: string) => {
+    async () => {
       setError(null);
       try {
-        const q = query({ limit: "50", ...(cursor ? { [f.order === "asc" ? "after" : "before"]: cursor } : {}) });
-        const r = await api<{ events: AuditEvent[]; hasMore: boolean }>("GET", `/audit?${q}`);
-        setEvents((prev) => (cursor ? [...prev, ...r.events] : r.events));
-        setMore(r.hasMore);
+        const q = query({ limit: String(per), page: String(page) });
+        const r = await api<{ events: AuditEvent[]; total: number; page: number; pages: number }>("GET", `/audit?${q}`);
+        setEvents(r.events);
+        setTotal(r.total);
+        setPages(r.pages);
+        if (r.page !== page) setPage(r.page);
       } catch (e) {
         setError(e instanceof ApiError && e.status === 403 ? "You do not have permission to view the audit log." : e instanceof ApiError ? e.message : "Could not load the audit log.");
       }
     },
-    [query, f.order],
+    [query, page, per],
   );
   useEffect(() => {
     if (status !== "unlocked" || !ready) return;
@@ -140,17 +143,26 @@ export default function Audit() {
       ...(f.to ? { to: f.to } : {}),
       ...(f.resource ? { resource: f.resource } : {}),
       ...(f.order === "asc" ? { order: "asc" } : {}),
+      ...(page > 1 ? { page: String(page) } : {}),
+      ...(per !== 50 ? { per: String(per) } : {}),
     }).toString();
     window.history.replaceState(null, "", shown ? `/audit?${shown}` : "/audit");
     void load();
-  }, [status, ready, load, f, rawAction]);
+  }, [status, ready, load, f, rawAction, page, per]);
 
   async function verify() {
     const r = await api<{ intact: boolean; brokenAt: string | null }>("GET", "/audit/verify");
     setIntegrity(r.intact ? { ok: true, text: "The audit chain is intact. No event was changed or removed." } : { ok: false, text: `The chain is broken at event ${r.brokenAt}. Records were altered or removed.` });
   }
 
-  const set = useCallback((patch: Partial<Filters>) => setF((x) => ({ ...x, ...patch })), []);
+  // Changing what is shown starts again at the first page.
+  const set = useCallback((patch: Partial<Filters>) => {
+    setF((x) => {
+      const next = { ...x, ...patch };
+      if (JSON.stringify(next) !== JSON.stringify(x)) setPage(1);
+      return next;
+    });
+  }, []);
   useEffect(() => {
     const t = setTimeout(() => set({ actor: actorDraft }), 400);
     return () => clearTimeout(t);
@@ -262,7 +274,9 @@ export default function Audit() {
                   <span className="sr-only">Details</span>
                 </th>
                 <th scope="col" className="px-3 py-3 font-semibold">
-                  Time
+                  <span className="inline-flex items-center gap-1.5">
+                    Time <TimeZoneTag full />
+                  </span>
                 </th>
                 <th scope="col" className="px-3 py-3 font-semibold">
                   Who
@@ -293,13 +307,11 @@ export default function Audit() {
                 <Fragment key={e.seq}>
                   <tr className="transition hover:bg-raised/60">
                     <td className="py-3 pl-3">
-                      {e.detail !== null && e.detail !== undefined && (
-                        <button type="button" aria-expanded={open === e.seq} aria-label={`Details of event ${e.seq}`} onClick={() => setOpen(open === e.seq ? null : e.seq)} className="grid h-6 w-6 place-items-center rounded-md text-muted hover:bg-line/60 hover:text-ink">
-                          {open === e.seq ? <ChevronDown className="h-4 w-4" aria-hidden /> : <ChevronRight className="h-4 w-4" aria-hidden />}
-                        </button>
-                      )}
+                      <button type="button" aria-expanded={open === e.seq} aria-label={`Details of event ${e.seq}`} onClick={() => setOpen(open === e.seq ? null : e.seq)} className="grid h-6 w-6 place-items-center rounded-md text-muted hover:bg-line/60 hover:text-ink">
+                        {open === e.seq ? <ChevronDown className="h-4 w-4" aria-hidden /> : <ChevronRight className="h-4 w-4" aria-hidden />}
+                      </button>
                     </td>
-                    <td className="whitespace-nowrap px-3 py-3 text-muted">{new Date(e.at).toLocaleString()}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-muted">{formatDateTime(e.at)}</td>
                     <td className="px-3 py-3">
                       <button type="button" onClick={() => setActorDraft(e.actor ?? "system")} title="Show only this person's events" className="flex items-center gap-2.5 text-left hover:text-brand">
                         <span aria-hidden className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-brand-soft text-xs font-bold text-brand">
@@ -333,7 +345,7 @@ export default function Audit() {
                     <tr className="bg-raised/40">
                       <td />
                       <td colSpan={6} className="px-3 pb-3">
-                        <pre className="overflow-x-auto rounded-lg bg-panel p-3 font-mono text-xs ring-1 ring-line">{JSON.stringify(e.detail, null, 2)}</pre>
+                        <AuditEventDetails e={e} />
                       </td>
                     </tr>
                   )}
@@ -342,15 +354,22 @@ export default function Audit() {
             </tbody>
           </table>
         </div>
-        {more && (
-          <div className="border-t border-line p-3 text-center">
-            <Button variant="ghost" onClick={() => load(events[events.length - 1]?.seq)}>
-              {f.order === "desc" ? "Load older" : "Load newer"}
-            </Button>
-          </div>
-        )}
+        <Pagination
+          page={page}
+          pages={pages}
+          total={total}
+          per={per}
+          shown={events.length}
+          onPage={(p) => {
+            setPage(p);
+            setOpen(null);
+          }}
+          onPer={(n) => {
+            setPer(n);
+            setPage(1);
+          }}
+        />
       </section>
-      <RetentionCard />
     </AppShell>
   );
 }

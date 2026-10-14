@@ -13,7 +13,7 @@ import {
   type UnlockedAccount,
 } from "@pm/crypto";
 import { startAuthentication } from "@simplewebauthn/browser";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, setCsrf, setUnauthenticatedHandler } from "./api";
 import { useAutoLock, type AutoLock, type LockReason } from "./autolock";
 import { getWithPrf } from "./webauthn-prf";
@@ -29,7 +29,12 @@ interface State {
   ended?: string | null;
   /** Locked: why (idle, hidden, or you asked). */
   locked?: LockReason;
+  /** Just signed in with a second factor: may this browser be trusted, and for how many days (asked once). */
+  trustOffer?: { days: number } | null;
 }
+
+type SignInReply = { csrfToken: string; user: { email: string }; keys: LoginKeys; trustOffer?: { days: number } };
+type PasskeyReply = SignInReply & { passkey: { credentialId: string; envelope: string } };
 
 /**
  * What to tell someone whose session ended without their asking, on the sign-in screen. Nothing when they signed out
@@ -69,8 +74,15 @@ interface Ctx extends State {
   /** Finishes a sign-in that needed two-step set-up: the first code from the app. Returns the backup codes. */
   completeEnrollment(ticket: string, code: string, password: string, passphrase?: string): Promise<string[]>;
   loginWithPasskey(email: string, password: string): Promise<void>;
-  /** No password: the passkey proves who you are and, through PRF, also opens the vault. */
+  /**
+   * No password: the passkey proves who you are and, through PRF, also opens the vault (unless the account has a
+   * separate vault passphrase: then only that opens it). Throws `PASSKEY_MFA_REQUIRED` when a code is needed too.
+   */
   signInWithPasskey(email: string): Promise<void>;
+  /** The code for a passkey sign-in that asked for one. */
+  completePasskeyMfa(code: string): Promise<void>;
+  /** Yes or no to "trust this browser". */
+  answerTrustOffer(trust: boolean): Promise<void>;
   /** Unlocks with the vault passphrase (or the account password, for accounts without a separate passphrase). */
   unlock(secret: string): Promise<void>;
   /** After a passphrase was set or changed in Your account. */
@@ -166,12 +178,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   /** After the server accepted the sign-in: open the vault with the password, or wait for the passphrase. */
   const afterSignIn = useCallback(
-    async (res: { csrfToken: string; user: { email: string }; keys: LoginKeys }, password: string, passphrase?: string) => {
+    async (res: SignInReply, password: string, passphrase?: string) => {
       const separate = hasVaultPassphrase(res.keys);
+      const trustOffer = res.trustOffer ?? null;
       // Signed in. With its own passphrase the vault stays locked until that is entered (the Unlock step).
       if (separate && !passphrase) {
         setCsrf(res.csrfToken);
-        setState({ status: "locked", email: res.user.email, vaults: [], separatePassphrase: true });
+        setState({ status: "locked", email: res.user.email, vaults: [], separatePassphrase: true, trustOffer });
         return;
       }
       let account: UnlockedAccount;
@@ -181,13 +194,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         throw new ApiError(0, "UNLOCK_FAILED", "Could not unlock the account");
       }
       await adopt(res.user.email, res.csrfToken, account, separate);
+      setState((s) => ({ ...s, trustOffer }));
     },
     [adopt],
   );
 
   const finishLogin = useCallback(
     async (email: string, password: string, authKey: string, extra: object, passphrase?: string) =>
-      afterSignIn(await api<{ csrfToken: string; user: { email: string }; keys: LoginKeys }>("POST", "/auth/login", { email, authKey, ...extra }), password, passphrase),
+      afterSignIn(await api<SignInReply>("POST", "/auth/login", { email, authKey, ...extra }), password, passphrase),
     [afterSignIn],
   );
 
@@ -216,22 +230,72 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [finishLogin, prepare],
   );
 
-  const signInWithPasskey = useCallback(
-    async (email: string) => {
-      const { challengeId, options, prfSalts } = await api<{ challengeId: string; options: object; prfSalts: Record<string, string> }>("POST", "/auth/passkeys/login/options", { email });
-      const { response, prf } = await getWithPrf(options, prfSalts);
-      const res = await api<{ csrfToken: string; user: { email: string }; keys: LoginKeys; passkey: { credentialId: string; envelope: string } }>("POST", "/auth/passkeys/login", { challengeId, response });
+  /**
+   * After the server accepted a passkey sign-in. A passkey registered with "Also sign in and unlock my vault" carries
+   * the Account Key, wrapped under its PRF output, and opens the vault: that box was the person's choice, with or
+   * without a separate vault passphrase (ADR-015, replacing ADR-014's "the passphrase always opens it"). If this
+   * passkey cannot open it (no PRF output from this device), an account with a passphrase waits at "Vault locked".
+   */
+  const afterPasskey = useCallback(
+    async (res: PasskeyReply, prf: Uint8Array | null) => {
+      const trustOffer = res.trustOffer ?? null;
+      const separate = hasVaultPassphrase(res.keys);
       try {
-        if (!prf) throw new Error("no PRF output");
+        if (!prf || !res.passkey.envelope) throw new Error("no PRF output");
         const accountKey = await unwrapAccountKeyFromPasskey(prf, res.passkey.envelope, res.passkey.credentialId);
-        await adopt(res.user.email, res.csrfToken, await unlockWithAccountKey(accountKey, res.keys));
+        await adopt(res.user.email, res.csrfToken, await unlockWithAccountKey(accountKey, res.keys), separate);
+        setState((s) => ({ ...s, trustOffer }));
       } catch {
+        if (separate) {
+          setCsrf(res.csrfToken);
+          setState({ status: "locked", email: res.user.email, vaults: [], separatePassphrase: true, trustOffer });
+          return;
+        }
         await api("POST", "/auth/logout").catch(() => undefined); // a session without keys is useless
         throw new ApiError(0, "UNLOCK_FAILED", "This passkey could not unlock the vault");
       }
     },
     [adopt],
   );
+
+  // A passkey sign-in waiting for a code: the server's ticket and the passkey's PRF output (kept in memory only).
+  const pendingPasskey = useRef<{ ticket: string; prf: Uint8Array | null } | null>(null);
+
+  const signInWithPasskey = useCallback(
+    async (email: string) => {
+      const { challengeId, options, prfSalts } = await api<{ challengeId: string; options: object; prfSalts: Record<string, string> }>("POST", "/auth/passkeys/login/options", { email });
+      const { response, prf } = await getWithPrf(options, prfSalts);
+      let res: PasskeyReply;
+      try {
+        res = await api<PasskeyReply>("POST", "/auth/passkeys/login", { challengeId, response });
+      } catch (e) {
+        const ticket = e instanceof ApiError && e.code === "MFA_REQUIRED" ? (e.details as { ticket?: string } | undefined)?.ticket : undefined;
+        if (ticket) {
+          pendingPasskey.current = { ticket, prf };
+          throw new ApiError(401, "PASSKEY_MFA_REQUIRED", "Enter the code from your authenticator app");
+        }
+        throw e;
+      }
+      await afterPasskey(res, prf);
+    },
+    [afterPasskey],
+  );
+
+  const completePasskeyMfa = useCallback(
+    async (code: string) => {
+      const pending = pendingPasskey.current;
+      if (!pending) throw new ApiError(0, "TICKET_EXPIRED", "Sign in with your passkey again");
+      const res = await api<PasskeyReply>("POST", "/auth/passkeys/login/mfa", { ticket: pending.ticket, totp: code });
+      pendingPasskey.current = null;
+      await afterPasskey(res, pending.prf);
+    },
+    [afterPasskey],
+  );
+
+  const answerTrustOffer = useCallback(async (trust: boolean) => {
+    setState((s) => ({ ...s, trustOffer: null }));
+    if (trust) await api("POST", "/auth/trust-browser");
+  }, []);
 
   const unlock = useCallback(
     async (secret: string) => {
@@ -262,8 +326,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ ...state, autoLock, activeVault, setActiveVault, login, completeEnrollment, loginWithPasskey, signInWithPasskey, unlock, markSeparatePassphrase, adopt, lock, logout, reloadVaults }),
-    [state, autoLock, activeVault, setActiveVault, login, completeEnrollment, loginWithPasskey, signInWithPasskey, unlock, markSeparatePassphrase, adopt, lock, logout, reloadVaults],
+    () => ({ ...state, autoLock, activeVault, setActiveVault, login, completeEnrollment, loginWithPasskey, signInWithPasskey, completePasskeyMfa, answerTrustOffer, unlock, markSeparatePassphrase, adopt, lock, logout, reloadVaults }),
+    [state, autoLock, activeVault, setActiveVault, login, completeEnrollment, loginWithPasskey, signInWithPasskey, completePasskeyMfa, answerTrustOffer, unlock, markSeparatePassphrase, adopt, lock, logout, reloadVaults],
   );
   return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;
 }

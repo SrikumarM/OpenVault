@@ -37,6 +37,10 @@ model InstanceSettings {
   registrationMethods String[] @default(["invite"])
   // Upper limit, in minutes, for the idle auto-lock people may choose. Null = no limit.
   maxIdleLockMinutes  Int?
+  // The organization's settings from the registry (packages/validation/src/settings.ts), by key; missing = default.
+  settings            Json     @default("{}")
+  // The logo picture, when one was uploaded for it (PNG, checked like the organization's icons).
+  logo                Bytes?
   updatedAt           DateTime @updatedAt
 }
 
@@ -79,6 +83,7 @@ model User {
   passkeys          WebAuthnCredential[]
   temporaryPassword TemporaryPassword?
   shareRules        ShareRule[]
+  trustedBrowsers   TrustedBrowser[]
 }
 
 model Session {
@@ -104,6 +109,22 @@ model Session {
   // Who is online now and who signed in today, for the organization overview.
   @@index([lastSeenAt])
   @@index([createdAt])
+}
+
+// A browser someone chose to trust after a correct password and two-step code (Settings → Security → trust days):
+// signing in there asks for the password but not the code until it expires. Only a hash of the cookie's token is kept.
+model TrustedBrowser {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String   @unique
+  userAgent  String?
+  ip         String?
+  createdAt  DateTime @default(now())
+  lastUsedAt DateTime @default(now())
+  expiresAt  DateTime
+
+  @@index([userId])
 }
 
 model Device {

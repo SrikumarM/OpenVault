@@ -14,7 +14,7 @@ const SIDE = 64;
  * Draws a picture (PNG, JPEG or SVG) onto a small square canvas and returns it as PNG. Redrawing keeps only pixels:
  * whatever else a file carried (scripts in an SVG, metadata) is left behind.
  */
-async function toIconPng(file: File): Promise<Uint8Array> {
+export async function toIconPng(file: File, SIDE = 64): Promise<Uint8Array> {
   // Read as a data: address (the page only shows pictures from itself or data: addresses, never blob:).
   const url = await new Promise<string>((done, fail) => {
     const r = new FileReader();
@@ -44,14 +44,14 @@ async function toIconPng(file: File): Promise<Uint8Array> {
   }
 }
 
-const b64u = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+export const b64u = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const msg = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "That did not work");
 
 /**
  * The organization's icons, for vaults and items. Built-in ones are always there; administrators add the
  * organization's own (a logo, a customer, a system), which everyone can then pick.
  */
-export function IconsCard() {
+export function IconsCard({ canManage = true }: { canManage?: boolean }) {
   const { icons, reload } = useOrgIcons();
   const { prompt, confirm, toast } = useDialogs();
   const input = useRef<HTMLInputElement>(null);
@@ -111,9 +111,13 @@ export function IconsCard() {
         </p>
         <ErrorText error={error} />
         <input ref={input} type="file" accept="image/png,image/jpeg,image/svg+xml" className="sr-only" aria-label="Picture for a new icon" onChange={(e) => void upload(e)} />
-        <Button icon={ImagePlus} loading={busy} onClick={() => input.current?.click()}>
-          Add an icon
-        </Button>
+        {canManage ? (
+          <Button icon={ImagePlus} loading={busy} onClick={() => input.current?.click()}>
+            Add an icon
+          </Button>
+        ) : (
+          <p className="text-xs text-muted">You can see these icons but not change them.</p>
+        )}
         {icons.length === 0 ? (
           <div className="mt-4">
             <EmptyState icon={ImagePlus} title="No icons of your own yet">
@@ -129,12 +133,16 @@ export function IconsCard() {
                   <img src={iconSrc(i.id)} alt="" className="h-7 w-7 object-contain" />
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm font-medium">{i.name}</span>
+                {canManage && (
+                <>
                 <button type="button" aria-label={`Rename the icon ${i.name}`} onClick={() => void rename(i.id, i.name)} className="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-line/60 hover:text-ink">
                   <Pencil className="h-4 w-4" aria-hidden />
                 </button>
                 <button type="button" aria-label={`Delete the icon ${i.name}`} onClick={() => void remove(i.id, i.name)} className="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger">
                   <Trash2 className="h-4 w-4" aria-hidden />
                 </button>
+                </>
+                )}
               </li>
             ))}
           </ul>

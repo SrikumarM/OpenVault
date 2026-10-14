@@ -7,7 +7,9 @@ const H = (...k: string[]) => k.map((key) => [key, "H"] as const);
 const C = (...k: string[]) => k.map((key) => [key, "C"] as const);
 
 const ENTRIES = [
-  ...L("dashboard.view", "vault.menu.view", "vault.read", "folder.create", "folder.read"),
+  // Overview (ADR-016): your own figures, and the organization's (people, who is online, two-step coverage, roles).
+  ...L("dashboard.view.own", "vault.menu.view", "vault.read", "folder.create", "folder.read"),
+  ...M("dashboard.view.org"),
   ...M("vault.create", "vault.update", "folder.update", "folder.delete"),
   ...H("vault.delete", "vault.share", "folder.share"),
   ...M("item.create", "item.read", "item.update", "item.history_read", "item.restore"),
@@ -39,6 +41,10 @@ const ENTRIES = [
   ...M("team.create", "team.update", "team.delete", "team.manage_members"),
   ...C("role.create", "role.update", "role.delete", "role.assign", "permission.assign", "permission.revoke"),
   ...H("security.manage"),
+  // The look of the app for everyone: name, logo, theme, font and density (ADR-011).
+  ...M("settings.branding.manage"),
+  // Seeing a section of Settings without changing it; changing takes the section's own permission (ADR-018).
+  ...L("settings.organization.view", "settings.branding.view", "settings.security.view", "settings.retention.view", "settings.icons.view"),
   // Self-service: what a person may do to their own account. Each has an administrative counterpart that acts on
   // someone else (member.reset_passkeys, member.reset_mfa, member.revoke_sessions, escrow.recover_member, audit.read).
   ...L("account.sessions.manage", "account.activity.read"),

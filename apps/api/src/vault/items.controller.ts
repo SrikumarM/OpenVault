@@ -41,6 +41,7 @@ import { randomUUID } from "node:crypto";
 import { b64, folderDto, itemDto, unb64 } from "./mappers";
 import { kidOf, scopeBoundary, ScopeService, wrongKey } from "./scopes.service";
 import { assertVaultTemplate } from "./template-rules";
+import { SettingsService } from "../settings/settings.service";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
 const idTaken = () => new ConflictException({ code: "ID_TAKEN", message: "Identifier already in use" });
@@ -63,6 +64,7 @@ export class ItemsController {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly settings: SettingsService,
     private readonly scopes: ScopeService,
   ) {}
 
@@ -137,16 +139,17 @@ export class ItemsController {
     }
     await this.scopes.assertItemKey(item.vaultId, body.folderId !== undefined ? body.folderId : item.folderId, id, unb64(body.wrappedDek));
 
+    const historyMax = await this.settings.get<number>("retention.item_history");
     const result = await this.prisma.$transaction(async (tx) => {
       const seq = await nextSeq(tx, item.vaultId);
       // History: keep what the row held before this write. The vault row lock above serializes writers.
       const prev = await tx.item.findFirst({ where: { id, revision: body.baseRevision, deletedAt: null } });
       if (!prev) return null;
-      if (this.config.ITEM_HISTORY_MAX > 0) {
+      if (historyMax > 0) {
         await tx.itemVersion.create({
           data: { itemId: id, vaultId: prev.vaultId, revision: prev.revision, keyVersion: prev.keyVersion, wrappedDek: prev.wrappedDek, payloadCt: prev.payloadCt, folderId: prev.folderId, reason: "UPDATE", createdBy: userId },
         });
-        const stale = await tx.itemVersion.findMany({ where: { itemId: id, reason: "UPDATE" }, orderBy: { revision: "desc" }, skip: this.config.ITEM_HISTORY_MAX, select: { id: true } });
+        const stale = await tx.itemVersion.findMany({ where: { itemId: id, reason: "UPDATE" }, orderBy: { revision: "desc" }, skip: historyMax, select: { id: true } });
         if (stale.length) await tx.itemVersion.deleteMany({ where: { id: { in: stale.map((v) => v.id) } } });
       }
       const { count } = await tx.item.updateMany({

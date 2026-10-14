@@ -22,6 +22,7 @@ Status: **Draft (Phase 0/1).** Source of truth: [apps/api/prisma/schema.prisma](
 | Audit | `AuditEvent` (indexes on `at`, `actorId`+`at`, `action`+`at` for the viewer's filters) |
 | Organization icons | `OrgIcon` (PNG, ≤ 32 KB, unique name per organization) |
 | Sharing rules | `ShareRule` (encrypted definition, plain recipients), `ShareRuleItem` (items a rule shared) |
+| Organization settings | `InstanceSettings.settings` (JSON, by key from the registry in `@pm/validation`; missing = default) and `InstanceSettings.logo` (an uploaded logo, PNG) |
 
 ## Notes and open items
 

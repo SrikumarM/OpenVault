@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { b64u, createUserSchema, firstSignInSchema, kdfParamsSchema, loginRequestSchema, passwordProblem, passwordRules } from "./index";
+import { b64u, createUserSchema, firstSignInSchema, kdfParamsSchema, loginRequestSchema, passwordProblem, passwordRules, parseIpRange, parseOrigin, settingDef, settingValue, SETTINGS } from "./index";
 
 const key32 = Buffer.alloc(32, 1).toString("base64url");
 
@@ -73,5 +73,35 @@ describe("temporary passwords", () => {
     expect(firstSignInSchema.safeParse({ ...material, ticket }).success).toBe(true);
     expect(firstSignInSchema.safeParse({ ...material, ticket, reuseCheck: key32 }).success).toBe(true);
     expect(firstSignInSchema.safeParse({ ...material, ticket: "short" }).success).toBe(false);
+  });
+});
+
+describe("organization settings (ADR-011)", () => {
+  it("reads addresses and networks, and refuses anything else", () => {
+    expect(parseIpRange("203.0.113.7")).toEqual({ address: "203.0.113.7", prefix: null, family: 4 });
+    expect(parseIpRange("10.0.0.0/8")).toEqual({ address: "10.0.0.0", prefix: 8, family: 4 });
+    expect(parseIpRange("2001:db8::/32")).toMatchObject({ prefix: 32, family: 6 });
+    for (const bad of ["10.0.0.256", "10.0.0.0/33", "2001:db8::/129", "example.com", "1.2.3", "01.2.3.4", "1.2.3.4/8/1", ""]) expect(parseIpRange(bad)).toBeNull();
+  });
+
+  it("reads origins: scheme and host, nothing after", () => {
+    expect(parseOrigin("https://tools.example.com")).toBe("https://tools.example.com");
+    expect(parseOrigin("http://localhost:3000/")).toBe("http://localhost:3000");
+    for (const bad of ["https://tools.example.com/path", "ftp://x.example", "tools.example.com", "https://a@b.example"]) expect(parseOrigin(bad)).toBeNull();
+  });
+
+  it("a saved value counts only while it is still valid; otherwise the default", () => {
+    const theme = settingDef("ui.theme")!;
+    expect(settingValue({ "ui.theme": "dark" }, theme)).toBe("dark");
+    expect(settingValue({ "ui.theme": "purple" }, theme)).toBe("auto");
+    expect(settingValue({}, settingDef("retention.item_history")!, 25)).toBe(25);
+    expect(SETTINGS.every((d) => d.schema.safeParse(d.fallback).success)).toBe(true);
+    // nothing about who may reach the app is public
+    expect(SETTINGS.filter((d) => "public" in d && d.public).map((d) => d.key)).not.toContain("security.ip_allowlist");
+  });
+
+  it("the minimum password length is the organization's", () => {
+    expect(passwordProblem("Abcdefgh1234", undefined, 16)).toBe("Use at least 16 characters.");
+    expect(passwordRules("Abcdefgh1234!xyz", undefined, 16).every((r) => r.ok)).toBe(true);
   });
 });

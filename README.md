@@ -331,7 +331,7 @@ Namespaced and extensible, each with a risk level (LOW / MEDIUM / HIGH / CRITICA
 
 | Group | Permissions |
 |---|---|
-| Dashboard | `dashboard.view` |
+| Dashboard | `dashboard.view.own`, `dashboard.view.org` |
 | Vault | `vault.menu.view/create/read/update/delete/share` |
 | Folder | `folder.create/read/update/delete/share` |
 | Item | `item.create/read/update/delete/reveal/copy/share/export` |
@@ -343,7 +343,7 @@ Namespaced and extensible, each with a risk level (LOW / MEDIUM / HIGH / CRITICA
 | Data | `import.menu.view/execute`, `export.menu.view/execute/encrypted/plaintext` |
 | Settings and logs | `settings.menu.view`, `preferences.*`, `audit.read/export`, `logs.menu.view/read/export/manage_retention/manage_storage` |
 
-Examples of risk: `dashboard.view` = LOW, `item.update` = MEDIUM, `item.reveal` = HIGH, `export.plaintext` = CRITICAL. High-risk actions may require step-up.
+Examples of risk: `dashboard.view.own` = LOW, `item.update` = MEDIUM, `item.reveal` = HIGH, `export.plaintext` = CRITICAL. High-risk actions may require step-up.
 
 ### Policies (separate from permissions)
 
@@ -586,7 +586,7 @@ CRUD working is not "done". The project is complete only when all of the followi
 - [ ] **Security:** threat model and crypto architecture documented; no plaintext vault secrets server-side; recovery documented; secure auth, passkeys, sessions, devices, rate limiting, XSS/CSRF protections, IDOR tests, centralized authorization, security headers
 - [ ] **Vault:** all item types, TOTP, attachments, custom fields, folders, tags, favorites, version history, trash _(done so far: attachments, version history, recycle bin, folders, tags, favorites, expiry, custom fields via templates, passphrase generator, several vaults per person (create, colour, delete, move items between vaults), template libraries outside vaults (personal and organization), generator page, three-pane workspace with details and history, in-app dialogs)_
 - [ ] **Sharing:** vault/folder/item/field sharing, key envelopes, invitations, expiry, revocation, audit
-- [ ] **Permissions:** menu/page/resource/action/field levels, explicit deny, inheritance, temporary permissions, roles, teams, user grants, simulator, risk levels, step-up auth _(done so far: database-driven menu, built-in and custom roles, grants, simulator, risk levels, step-up, folder and item sharing with their own keys and expiry, own and any permissions for account security with self-service restrictable on the Member role (ADR-007), cloud-console style user creation with a temporary password and "must change at next sign-in" (ADR-008), roles chosen while adding people and per-person rules with Check access in the user's panel (ADR-009), the password asked only when needed, restore-to, organization figures, organization icons, audit filters, sharing by rules with Sync and template files governed by role (ADR-010); teams are not built yet)_
+- [ ] **Permissions:** menu/page/resource/action/field levels, explicit deny, inheritance, temporary permissions, roles, teams, user grants, simulator, risk levels, step-up auth _(done so far: database-driven menu, built-in and custom roles, grants, simulator, risk levels, step-up, folder and item sharing with their own keys and expiry, own and any permissions for account security with self-service restrictable on the Member role (ADR-007), cloud-console style user creation with a temporary password and "must change at next sign-in" (ADR-008), roles chosen while adding people and per-person rules with Check access in the user's panel (ADR-009), the password asked only when needed, restore-to, organization figures, organization icons, audit filters, sharing by rules with Sync and template files governed by role (ADR-010), organization settings in a searchable list with branding, formats, clipboard clearing, password length, sign-in limits, allowed origins and addresses, and data retention, all governed by roles and rules (ADR-011); teams are not built yet)_
 - [ ] **Generator:** dedicated menu, secure generation, templates and template permissions, item-creation integration
 - [ ] **Dashboard and Security Center:** statistics, activity, quick actions, security score
 - [ ] **Audit:** complete, secret-free, append-only, searchable, retention, export, log management, audit access audited

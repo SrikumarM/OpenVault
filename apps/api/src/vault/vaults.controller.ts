@@ -31,8 +31,9 @@ export class VaultsController {
   ) {}
 
   /**
-   * A new vault, or a template library. The vault key arrives already sealed to the creator's public key. Anyone may
-   * create their first vault; after that it takes `vault.create` (every member has it unless an administrator denies it).
+   * A new vault, or a template library. The vault key arrives already sealed to the creator's public key. Every vault,
+   * the first one included, takes `vault.create`: everyone has it through the Member role, and a person's Deny rule
+   * takes it away (ADR-017).
    */
   @Post("vaults")
   async create(@Body(new ZodPipe(createVaultSchema)) body: CreateVaultRequest, @Req() req: AuthedRequest) {
@@ -46,8 +47,9 @@ export class VaultsController {
       if (await this.prisma.vault.count({ where: { kind: "LIBRARY", ownerId: userId } })) throw new ConflictException({ code: "LIBRARY_EXISTS", message: "You already have a template library" });
       data = { id: body.id, kind: "LIBRARY", ownerId: userId, metaCt: unb64(body.metaCt) };
     } else {
+      // Someone in no organization has nobody to set rules for them (and no Member role to check).
+      if (await this.access.personOrg(userId)) await this.access.requireOrg(userId, "vault.create");
       const owned = await this.prisma.vault.count({ where: { kind: "STANDARD", ownerId: userId } });
-      if (owned > 0) await this.access.requireOrg(userId, "vault.create");
       if (owned >= this.config.MAX_VAULTS_PER_USER) {
         throw new ConflictException({ code: "VAULT_LIMIT", message: `You can own up to ${this.config.MAX_VAULTS_PER_USER} vaults` });
       }

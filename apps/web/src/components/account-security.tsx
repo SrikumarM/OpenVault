@@ -1,6 +1,6 @@
 "use client";
 
-import { fromB64u, newAccountPassword, newPasskeySalt, rewrapForNewPassphrase, sealAccountKeyToEscrow, wrapAccountKeyForPasskey } from "@pm/crypto";
+import { fromB64u, newAccountPassword, newPasskeySalt, rewrapForNewPassphrase, sealAccountKeyToEscrow, unlockAccount, wrapAccountKeyForPasskey, type LoginKeys } from "@pm/crypto";
 import { passwordProblem } from "@pm/validation";
 import { startRegistration } from "@simplewebauthn/browser";
 import { clsx } from "clsx";
@@ -36,6 +36,8 @@ import { PasswordChecklist } from "./password-rules";
 import { Modal } from "./modal";
 import { StrengthMeter } from "./strength-meter";
 import { Badge, Button, ErrorText, Field, Spinner } from "./ui";
+import { formatDate } from "@/lib/format";
+import { currentBranding } from "@/lib/branding";
 
 /*
  * Own and any. Sign-in security has two sides, and this file draws both with the same rows:
@@ -114,7 +116,7 @@ export function ago(iso: string | null): string {
   if (a < 3600) return rel.format(Math.round(d / 60), "minute");
   if (a < 86_400) return rel.format(Math.round(d / 3600), "hour");
   if (a < 30 * 86_400) return rel.format(Math.round(d / 86_400), "day");
-  return new Date(iso).toLocaleDateString();
+  return formatDate(iso);
 }
 
 /** "Chrome on Windows" from a user-agent string. It is a label for recognising a device, not a security check. */
@@ -472,13 +474,34 @@ export function SessionsRow({ onChanged }: { onChanged?: () => void }) {
       return r.revoked === 0 ? "There were no other sessions." : `Ended ${r.revoked} other ${r.revoked === 1 ? "session" : "sessions"}.`;
     });
 
+  const forgetTrusted = () =>
+    run(async () => {
+      const r = await api<{ removed: number }>("POST", "/auth/trusted-browsers/forget");
+      return r.removed === 0 ? "No browser was trusted." : `Forgot ${r.removed} trusted ${r.removed === 1 ? "browser" : "browsers"}: they ask for the code again.`;
+    });
   const others = (rows ?? []).filter((r) => !r.current).length;
   return (
     <SecurityRow
       icon={MonitorSmartphone}
       title="Devices and sessions"
       state={rows === null ? "Loading…" : `Signed in on ${rows.length} ${rows.length === 1 ? "device" : "devices"}.`}
-      actions={!can ? <Managed /> : others > 0 ? <Button size="sm" variant="ghost" icon={LogOut} onClick={() => void endOthers()}>End all others</Button> : null}
+      actions={
+        <span className="flex flex-wrap gap-1.5">
+          {!can ? (
+            <Managed />
+          ) : (
+            others > 0 && (
+              <Button size="sm" variant="ghost" icon={LogOut} onClick={() => void endOthers()}>
+                End all others
+              </Button>
+            )
+          )}
+          {/* browsers trusted to skip the two-step code (ADR-014) */}
+          <Button size="sm" variant="ghost" onClick={() => void forgetTrusted()}>
+            Forget trusted browsers
+          </Button>
+        </span>
+      }
     >
       {rows && rows.length > 0 && (
         <>
@@ -565,7 +588,7 @@ function ChangePasswordDialog({ onClose }: { onClose: () => void }) {
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const problem = passwordProblem(next, email);
+    const problem = passwordProblem(next, email, currentBranding().passwordMinLength);
     if (problem) return setError(problem);
     if (next !== f.get("confirm")) return setError("The new passwords do not match.");
     setBusy(true);
@@ -590,7 +613,7 @@ function ChangePasswordDialog({ onClose }: { onClose: () => void }) {
       <form onSubmit={submit} className="space-y-4">
         <Field name="current" type="password" label="Current account password" required autoFocus autoComplete="current-password" />
         <div>
-          <Field name="next" type="password" label="New account password" required minLength={12} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+          <Field name="next" type="password" label="New account password" required minLength={currentBranding().passwordMinLength} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
           <StrengthMeter password={next} />
           <PasswordChecklist password={next} email={email} />
         </div>
@@ -620,12 +643,27 @@ function PassphraseDialog({ onClose }: { onClose: () => void }) {
     e.preventDefault();
     if (!account) return;
     const f = new FormData(e.currentTarget);
-    const problem = passwordProblem(next, email);
+    const problem = passwordProblem(next, email, currentBranding().passwordMinLength);
     if (problem) return setError(problem);
     if (next !== f.get("confirm")) return setError("The passphrases do not match.");
+    const current = String(f.get("current") ?? "");
+    if (separatePassphrase && current === next) return setError("The new passphrase is the same as the current one.");
     setBusy(true);
     setError(null);
     try {
+      // Changing it asks for the current one first, even though the vault is open (say, by a passkey): someone at an
+      // unlocked screen must not be able to replace it (ADR-015). Checked here, in the browser, the only place that can.
+      if (separatePassphrase) {
+        const keys = await api<LoginKeys>("GET", "/auth/keys");
+        const ok = await unlockAccount(current, keys).then(
+          () => true,
+          () => false,
+        );
+        if (!ok) {
+          setBusy(false);
+          return setError("That is not your current vault passphrase.");
+        }
+      }
       // Always asked here: the passphrase must differ from the password, which only the typed password can tell.
       const confirmed = await ask({
         title: "Confirm it's you",
@@ -646,13 +684,16 @@ function PassphraseDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal
       title={separatePassphrase ? "Change your vault passphrase" : "Set a vault passphrase"}
-      description="It unlocks your vault after sign-in and after the auto-lock. It never leaves this browser, so keep your Recovery Key: nobody can reset it."
+      description="It unlocks your vault after sign-in and after the auto-lock. Passkeys you registered to unlock your vault keep opening it. It never leaves this browser, so keep your Recovery Key: nobody can reset it."
       size="sm"
       onClose={onClose}
     >
       <form onSubmit={submit} className="space-y-4">
+        {separatePassphrase && (
+          <Field name="current" type="password" label="Current vault passphrase" required autoFocus autoComplete="off" hint="Needed even when your vault is open, for example with a passkey." />
+        )}
         <div>
-          <Field name="next" type="password" label="New vault passphrase" required minLength={12} autoFocus autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
+          <Field name="next" type="password" label="New vault passphrase" required minLength={currentBranding().passwordMinLength} autoFocus={!separatePassphrase} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
           <StrengthMeter password={next} />
           <PasswordChecklist password={next} email={email} />
         </div>

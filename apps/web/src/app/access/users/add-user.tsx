@@ -11,6 +11,7 @@ import { Badge, Button, ErrorText, Field, Notice } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useCan } from "@/lib/manifest";
 import { CANCELLED, useStepUp } from "@/lib/step-up";
+import { currentBranding } from "@/lib/branding";
 
 type How = "password" | "link" | "invite";
 const METHOD_OF = { password: "admin_created", link: "admin_created", invite: "invite" } as const;
@@ -125,7 +126,7 @@ export function AddUserDialog({ onClose, onDone }: { onClose: () => void; onDone
     e.preventDefault();
     setError(null);
     if (step === 0 && how === "password" && choice.mode === "custom") {
-      const problem = passwordProblem(choice.custom, to);
+      const problem = passwordProblem(choice.custom, to, currentBranding().passwordMinLength);
       if (problem) return setError(problem);
     }
     setStep(step + 1);

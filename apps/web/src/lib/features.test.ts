@@ -5,6 +5,8 @@ import type { FolderRow, ItemRow, ScopeInfo, VaultData } from "./items";
 import { folderRestorePlan, restorePlan } from "./restore";
 import { matchItem, planSync } from "./share-rules";
 import { freeName, parseTemplateFile, toTemplateFile } from "./template-file";
+import { DEFAULT_LANDING, isLandingPath } from "./landing";
+import { isContent, permissionInfo } from "./permission-labels";
 
 const wrapped = (kid: string) => encodePayload({ v: 1, alg: "A256GCM", kid, nonce: "n", ct: "c" });
 const folder = (id: string, parentId: string | null, name = id): FolderRow => ({ id, parentId, revision: 1, templateId: null, name }) as FolderRow;
@@ -15,10 +17,10 @@ const vault = (folders: FolderRow[], scopes: ScopeInfo[] = [], items: ItemRow[] 
 describe("restore choices", () => {
   it("goes straight back when its folder is there", () => {
     expect(restorePlan({ id: "i", folderId: "a", wrappedDek: wrapped("vk:1") }, [], vault([folder("a", null)]))).toMatchObject({ kind: "direct", folderId: "a" });
-    expect(restorePlan({ id: "i", folderId: null, wrappedDek: wrapped("vk:1") }, [], vault([]))).toMatchObject({ kind: "direct", folderId: null });
+    expect(restorePlan({ id: "i", folderId: null, wrappedDek: wrapped("vk:1") }, [], vault([]))).toMatchObject({ kind: "direct", folderId: null, label: "All items" });
   });
 
-  it("offers its folders back from the bin, other folders, or the top level", () => {
+  it("offers its folders back from the bin, other folders, or All items (no folder)", () => {
     const plan = restorePlan({ id: "i", folderId: "b", wrappedDek: wrapped("vk:1") }, [{ id: "b", parentId: "a", name: "B" }, { id: "a", parentId: null, name: "A" }], vault([folder("x", null, "X")]));
     expect(plan).toMatchObject({ kind: "choose", chain: [{ id: "a" }, { id: "b" }], topAllowed: true, folders: [{ id: "x" }] });
   });
@@ -101,5 +103,38 @@ describe("template files", () => {
   it("names a copy when the name is taken", () => {
     expect(freeName("Server", new Set(["server", "server (2)"]))).toBe("Server (3)");
     expect(freeName("Wi-Fi", new Set())).toBe("Wi-Fi");
+  });
+});
+
+describe("background lock", () => {
+  it("is each person's choice until the organization sets it, then on for everyone and never longer", async () => {
+    const { effectiveHiddenMinutes } = await import("./autolock");
+    const off = { minutes: 5, lockWhenHidden: false, hiddenMinutes: 5 };
+    const on15 = { minutes: 5, lockWhenHidden: true, hiddenMinutes: 15 };
+    expect(effectiveHiddenMinutes(off, null)).toBeNull();
+    expect(effectiveHiddenMinutes(on15, null)).toBe(15);
+    expect(effectiveHiddenMinutes(off, 10)).toBe(10); // turned on by the organization
+    expect(effectiveHiddenMinutes(on15, 10)).toBe(10); // capped
+    expect(effectiveHiddenMinutes({ ...on15, hiddenMinutes: 1 }, 10)).toBe(1); // shorter is fine
+  });
+});
+
+describe("start page", () => {
+  it("is Overview by default and only ever a page of this app", () => {
+    expect(DEFAULT_LANDING).toBe("/dashboard");
+    for (const ok of ["/vault", "/access/users", "/sharing/by-me"]) expect(isLandingPath(ok)).toBe(true);
+    for (const bad of [null, "", "//evil.example", "https://evil.example", "/vault?x=1", "javascript:alert(1)", "/Vault"]) expect(isLandingPath(bad)).toBe(false);
+  });
+});
+
+describe("permissions in words", () => {
+  it("groups keys, vaults and menus, and marks what only a Deny may name", () => {
+    expect(permissionInfo("item.create")).toEqual({ group: "Keys (items in vaults)", label: "Add keys", content: true });
+    expect(permissionInfo("vault.create").content).toBe(false);
+    expect(permissionInfo("sharing.menu.view")).toMatchObject({ group: "Sharing", content: false });
+    expect(isContent("template.manage")).toBe(true);
+    expect(isContent("templates.export")).toBe(false);
+    expect(permissionInfo("logs.manage_retention").label).toBe("Change the Data retention section");
+    expect(permissionInfo("team.manage_members").label).toBe("Manage members");
   });
 });

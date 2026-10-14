@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { AuditService } from "../audit/audit.service";
 import { APP_CONFIG, type AppConfig } from "../common/config";
 import { PrismaService } from "../common/prisma.service";
+import { SettingsService } from "../settings/settings.service";
 
 const TICK_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -20,6 +21,7 @@ export class TrashService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly settings: SettingsService,
   ) {}
 
   onModuleInit(): void {
@@ -72,7 +74,7 @@ export class TrashService implements OnModuleInit, OnModuleDestroy {
 
   /** Run hourly. Returns how many things were erased. */
   async purgeExpired(now = new Date()): Promise<number> {
-    const days = this.config.TRASH_RETENTION_DAYS;
+    const days = (await this.settings.get<number>("retention.trash_days"));
     if (days === 0) return 0;
     const cutoff = new Date(now.getTime() - days * DAY_MS);
     const vaults = await this.prisma.item.findMany({ where: { binned: true, deletedAt: { lt: cutoff } }, select: { vaultId: true }, distinct: ["vaultId"] });

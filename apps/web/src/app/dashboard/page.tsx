@@ -14,6 +14,7 @@ import { useSession } from "@/lib/session";
 import { useCan } from "@/lib/manifest";
 import { OrgOverview } from "./org-overview";
 import { Tile } from "./tile";
+import { formatWith } from "@/lib/format";
 
 const DAY = 86_400_000;
 const YEAR_MS = 365 * DAY;
@@ -60,8 +61,8 @@ function buckets(rows: Row[], range: Range): { label: string; long: string; n: n
       const d = new Date(now.getFullYear(), now.getMonth() - 11 + i, 1);
       return {
         start: d,
-        label: d.toLocaleDateString(undefined, { month: "short" }),
-        long: d.toLocaleDateString(undefined, {
+        label: formatWith(d, { month: "short" }),
+        long: formatWith(d, {
           month: "long",
           year: "numeric",
         }),
@@ -80,8 +81,8 @@ function buckets(rows: Row[], range: Range): { label: string; long: string; n: n
   const out = Array.from({ length: days }, (_, i) => {
     const d = new Date(today - (days - 1 - i) * DAY);
     return {
-      label: d.toLocaleDateString(undefined, days === 7 ? { weekday: "short" } : { day: "numeric", month: "short" }),
-      long: d.toLocaleDateString(undefined, {
+      label: formatWith(d, days === 7 ? { weekday: "short" } : { day: "numeric", month: "short" }),
+      long: formatWith(d, {
         weekday: "long",
         day: "numeric",
         month: "long",

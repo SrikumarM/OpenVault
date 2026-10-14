@@ -314,14 +314,14 @@ export function FoldersPanel({
             aria-current={selection.kind === "bin" ? "true" : undefined}
             onClick={() => onSelect({ kind: "bin" })}
             className={clsx(
-              "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition",
-              // Opening the bin is navigation, styled like any folder; red is kept for the actions that destroy.
-              selection.kind === "bin" ? "bg-brand-soft font-semibold text-brand" : "text-ink hover:bg-raised",
+              "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-semibold text-danger transition",
+              // Always red, so it is easy to find at the foot of the list; stronger while it is open.
+              selection.kind === "bin" ? "bg-danger-soft ring-1 ring-danger/30" : "hover:bg-danger-soft",
             )}
           >
             <Trash2 className="h-4 w-4 shrink-0" aria-hidden />
             <span className="flex-1">Recycle bin</span>
-            {binCount > 0 && <span className="rounded-full bg-raised px-1.5 text-[11px] font-semibold tabular-nums text-muted ring-1 ring-line">{binCount}</span>}
+            {binCount > 0 && <span className="rounded-full bg-danger px-1.5 text-[11px] font-semibold tabular-nums text-panel">{binCount}</span>}
           </button>
         </div>
       )}

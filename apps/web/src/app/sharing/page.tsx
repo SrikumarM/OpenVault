@@ -22,6 +22,7 @@ import { emptyItem, folderList, subtitleOf, type FolderRow, type ItemData, type 
 import { useSession } from "@/lib/session";
 import { ItemDetail } from "../vault/item-detail";
 import { ItemForm } from "../vault/item-form";
+import { formatDate } from "@/lib/format";
 
 interface Share {
   scope: { id: string; scopeType: "FOLDER" | "ITEM"; scopeId: string; keyVersion: number; vaultId: string; ownerEmail: string | null; level: "read" | "edit"; expiresAt: string | null };
@@ -170,7 +171,7 @@ export default function SharedWithMe() {
                 <Badge tone={o.share.scope.level === "edit" ? "ok" : "neutral"}>{o.share.scope.level === "edit" ? "Read and edit" : "Read only"}</Badge>
                 {o.share.scope.expiresAt && (
                   <Badge tone="warn">
-                    <CalendarClock className="h-3 w-3" aria-hidden /> Until {new Date(o.share.scope.expiresAt).toLocaleDateString()}
+                    <CalendarClock className="h-3 w-3" aria-hidden /> Until {formatDate(o.share.scope.expiresAt)}
                   </Badge>
                 )}
               </header>

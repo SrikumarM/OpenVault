@@ -122,6 +122,7 @@ export class MfaController {
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({ where: { id: u.id }, data: { totpEnabledAt: null, totpSecretEnc: null, totpLastStep: null, backupCodeHashes: Prisma.DbNull } });
       await notify(tx, u.id, "security.mfa_disabled");
+      await tx.trustedBrowser.deleteMany({ where: { userId: u.id } });
       await this.audit.append({ actorId: u.id, action: "auth.mfa_disable", outcome: "success", ip: req.ip }, tx);
     });
   }

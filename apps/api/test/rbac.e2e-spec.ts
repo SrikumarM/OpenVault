@@ -126,7 +126,7 @@ describe("roles, permissions and the menu", () => {
     const admin = roles.find((r: { name: string }) => r.name === "Admin");
     expect(admin.permissions).toContain("member.invite");
     expect(admin.permissions).not.toContain("role.create"); // critical permissions stay with owners
-    expect(roles.every((r: { permissions: string[] }) => r.permissions.every((p) => !/^(item|vault\.(?!menu|create$)|folder|template\.|sharing\.(?!menu))/.test(p)))).toBe(true); // never vault contents
+    expect(roles.every((r: { permissions: string[] }) => r.permissions.every((p) => !/^(vault\.(?!menu|create$)|folder|template\.|sharing\.(?!menu))/.test(p)))).toBe(true); // never what opens vault contents; keys (item.*) say what, not where (ADR-018)
 
     const body = { name: "Helpdesk", description: "Invites people", permissions: ["member.read", "member.invite", "organization.read"] };
     expect((await as(owner).send("post", "/roles").send(body).expect(403)).body.error.code).toBe("STEP_UP_REQUIRED");
@@ -150,10 +150,12 @@ describe("roles, permissions and the menu", () => {
     expect((await as(owner).send("patch", `/roles/${admin}`).send({ name: "Boss" }).expect(403)).body.error.code).toBe("SYSTEM_ROLE");
     expect((await as(owner).send("delete", `/roles/${admin}`).expect(403)).body.error.code).toBe("SYSTEM_ROLE");
 
-    for (const permissions of [["item.read"], ["vault.read"], ["export.plaintext"], ["template.manage"], ["sharing.create"], ["not.a.permission"]]) {
+    for (const permissions of [["vault.read"], ["folder.read"], ["export.plaintext"], ["template.manage"], ["sharing.create"], ["not.a.permission"]]) {
       await as(owner).send("post", "/roles").send({ name: "Sneaky", permissions }).expect(400);
     }
-    expect((await as(owner).send("post", "/roles").send({ name: "Sneaky", permissions: ["item.read"] }).expect(400)).body.error.code).toBe("NOT_ASSIGNABLE");
+    expect((await as(owner).send("post", "/roles").send({ name: "Sneaky", permissions: ["vault.read"] }).expect(400)).body.error.code).toBe("NOT_ASSIGNABLE");
+    // what people may do with keys is fine: a role says what, owning or sharing a vault says where (ADR-018)
+    await as(owner).send("post", "/roles").send({ name: "Key readers", permissions: ["item.read"] }).expect(201);
     // the menu-only permissions are fine
     await as(owner).send("post", "/roles").send({ name: "Vault viewer", permissions: ["vault.menu.view"] }).expect(201);
   });

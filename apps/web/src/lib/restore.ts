@@ -47,7 +47,7 @@ export function restorePlan(item: { id: string; folderId: string | null; wrapped
   const fits = (scope: ScopeInfo | null) => (scope ? scopeKid(scope.id, scope.keyVersion) === need : need.startsWith("vk:"));
   const topAllowed = fits(null);
 
-  if (item.folderId === null && topAllowed) return { kind: "direct", folderId: null, label: "the top level" };
+  if (item.folderId === null && topAllowed) return { kind: "direct", folderId: null, label: "All items" };
   if (item.folderId && data.folders.has(item.folderId) && fits(folderScopeOf(data, item.folderId))) return { kind: "direct", folderId: item.folderId, label: folderPath(data.folders, item.folderId) };
 
   const folders = folderList(data.folders)

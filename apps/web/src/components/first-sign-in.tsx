@@ -10,6 +10,7 @@ import { FlowSteps, MfaEnroll, type EnrollDetails } from "./mfa-enroll";
 import { RecoveryKeyStep } from "./recovery-key-step";
 import { PasswordFields, readPassword } from "./secret-fields";
 import { Button, ErrorText } from "./ui";
+import { currentBranding } from "@/lib/branding";
 
 /** What the server answers when a temporary password was right: no session yet, a ticket to finish setting up. */
 export interface FirstSignInDetails {
@@ -106,7 +107,7 @@ export function FirstSignIn({ email, temporary, details, onRestart }: { email: s
             <span className="mb-3 grid h-11 w-11 place-items-center rounded-2xl bg-brand-soft text-brand">
               <ShieldCheck className="h-5 w-5" aria-hidden />
             </span>
-            <h1 className="text-xl font-extrabold">Welcome to Open Vault</h1>
+            <h1 className="text-xl font-extrabold">Welcome to {currentBranding().appName}</h1>
             <p className="mt-1 text-sm text-muted">
               Your administrator created your account and allowed you to keep the password they gave you. They know that password, so choosing your own is
               safer: it protects your vault.

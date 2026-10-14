@@ -74,7 +74,7 @@ async function open(page: Page, href: string) {
   const nav = page.getByRole("navigation", { name: "Main" });
   if (href === "/vault") {
     await nav.locator('a[href="/vaults"]').click();
-    await page.getByRole("list", { name: "Your vaults and the vaults shared with you" }).getByRole("button", { name: /^Open / }).first().click();
+    await page.getByRole("table", { name: "Your vaults and the vaults shared with you" }).getByRole("button", { name: /^Open / }).first().click();
   }
   else if (href === "/account") await page.getByRole("link", { name: "Your account" }).first().click();
   else await nav.locator(`a[href="${href}"]`).click();
@@ -317,7 +317,7 @@ test("screens", async ({ browser }) => {
 
   // the organization's icons, and a vault wearing one
   await open(page, "/settings");
-  await page.getByRole("tablist", { name: "Settings sections" }).getByRole("tab", { name: "Icons" }).click();
+  await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Icons", exact: true }).click();
   await page.getByLabel("Picture for a new icon").setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: logo() });
   const named = page.locator("form[data-app-dialog]").last();
   await named.locator("input").first().fill("Acme logo");
@@ -373,14 +373,15 @@ test("screens", async ({ browser }) => {
   // sharing from "Shared by me": a new share, and the rules tab with a rule being written
   await open(page, "/sharing/by-me");
   await page.getByRole("button", { name: "New share" }).click();
+  await shoot("new-share-menu");
+  await page.getByRole("menuitem", { name: /^Share a vault, folder or item/ }).click();
   const newShare = page.getByRole("dialog", { name: "New share" });
   await newShare.getByText("An item", { exact: true }).click();
   await shoot("new-share");
   await page.keyboard.press("Escape");
   await expect(newShare).toHaveCount(0);
-  await page.getByRole("tab", { name: "Shared by rules" }).click();
-  await shoot("shared-by-rules", true);
-  await page.getByRole("button", { name: "New rule" }).click();
+  await page.getByRole("button", { name: "New share" }).click();
+  await page.getByRole("menuitem", { name: /^Share by rule/ }).click();
   const rule = page.getByRole("dialog", { name: "New sharing rule" });
   await rule.getByLabel("Name").fill("Admin logins for on-call");
   await rule.getByLabel("Field of condition 1").selectOption("username");
@@ -389,7 +390,48 @@ test("screens", async ({ browser }) => {
   await expect(rule.getByText(/items? match(es)? now\./)).toBeVisible();
   await shoot("rule-editor", true);
   await page.keyboard.press("Escape");
-  await page.getByRole("tab", { name: "Shared directly" }).click();
+
+  // Settings as a list of sections, each with its own panel; and a search across them
+  await open(page, "/settings");
+  const sections = page.getByRole("navigation", { name: "Settings sections" });
+  for (const [name, file] of [
+    ["Preferences", "settings-preferences"],
+    ["Organization", "settings-organization"],
+    ["Branding and display", "settings-branding"],
+    ["Security", "settings-security"],
+    ["Data retention", "settings-retention"],
+  ] as const) {
+    await sections.getByRole("button", { name, exact: true }).click();
+    await shoot(file, name === "Organization" || name === "Security");
+  }
+  await page.getByPlaceholder("Search settings").fill("password");
+  await shoot("settings-search");
+  await page.getByPlaceholder("Search settings").fill("");
+
+  // the menu opened out (it starts icon-only), and who is online
+  await page.getByRole("button", { name: "Expand menu" }).click();
+  await shoot("sidebar-expanded");
+  await page.getByRole("button", { name: "Collapse menu" }).click();
+  await open(page, "/access/users");
+  await page.getByRole("navigation", { name: "Show" }).getByRole("button", { name: /^Online/ }).click();
+  await shoot("users-online", true);
+
+  // the organization's look: compact, dark, another font (then back)
+  // your own look, in Preferences: compact and another font (then back)
+  await open(page, "/settings");
+  await sections.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.getByLabel("Density").selectOption("compact");
+  await page.getByRole("button", { name: "Interface font", exact: true }).click();
+  await shoot("settings-fonts");
+  await page.getByRole("option", { name: /^Inter/ }).click();
+  await open(page, "/vault");
+  await shoot("vault-compact-inter");
+  await open(page, "/settings");
+  await sections.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.getByLabel("Density").selectOption("comfortable");
+  await page.getByRole("button", { name: "Interface font", exact: true }).click();
+  await page.getByRole("option", { name: /^Atkinson Hyperlegible/ }).click();
+  await expect(page.locator("html")).not.toHaveAttribute("data-density", "compact");
 
   // template fields: hidden and the generator are separate choices; templates out to a file and back
   await open(page, "/templates");

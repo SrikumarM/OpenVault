@@ -7,6 +7,7 @@ import { Badge, Button, Card, ErrorText } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useDialogs } from "@/components/dialogs";
 import { isSecret, type LoginData } from "@/lib/items";
+import { When } from "@/components/time-zone";
 
 interface Version {
   id: string;
@@ -162,7 +163,7 @@ export function HistoryPanel({
               <li key={v.id} className="rounded-xl border border-line bg-raised p-3 text-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="flex items-center gap-2 font-medium">
-                    {new Date(v.createdAt).toLocaleString()}
+                    <When at={v.createdAt} />
                     <Badge tone="neutral">version {v.revision}</Badge>
                   </p>
                   <span className="flex gap-1.5">

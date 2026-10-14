@@ -51,7 +51,7 @@ async function go(page: Page, href: string) {
   // Vaults are opened from their cards on the Vaults page; the first of your own is the one these tests work in.
   if (href === "/vault") {
     await nav.locator('a[href="/vaults"]').click();
-    await page.getByRole("list", { name: "Your vaults and the vaults shared with you" }).getByRole("button", { name: /^Open / }).first().click();
+    await page.getByRole("table", { name: "Your vaults and the vaults shared with you" }).getByRole("button", { name: /^Open / }).first().click();
   }
   else if (href === "/account") await page.getByRole("link", { name: "Your account" }).first().click();
   else {
@@ -122,7 +122,8 @@ async function rowAction(page: Page, title: string, action: string) {
 const openBin = (page: Page) => page.getByRole("button", { name: /^Recycle bin/ }).click();
 const allItems = (page: Page) => page.getByRole("button", { name: /^All items/ }).click();
 const backToItems = (page: Page) => page.getByRole("button", { name: "Back to items" }).click();
-const settingsTab = (page: Page, name: string) => page.getByRole("tablist", { name: "Settings sections" }).getByRole("tab", { name }).click();
+/** Settings is a list of sections down the left (not tabs). */
+const settingsTab = (page: Page, name: string) => page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name, exact: true }).click();
 
 async function signOut(page: Page) {
   await page.getByRole("button", { name: "Sign out" }).click();
@@ -429,7 +430,7 @@ test("the vault locks itself after a quiet period, with a warning first", async 
   // the setting lives on this device
   await go(page, "/settings");
   await settingsTab(page, "Preferences");
-  const auto = page.locator("section").filter({ has: page.getByRole("heading", { name: "Auto-lock" }) });
+  const auto = page.locator("section").filter({ has: page.getByRole("heading", { name: "Auto-lock", exact: true }) });
   await auto.getByLabel("Lock the vault after").selectOption("15");
   expect(await page.evaluate(() => JSON.parse(window.localStorage.getItem("pm.autolock") ?? "{}").minutes)).toBe(15);
 
@@ -490,23 +491,29 @@ test("you can see where you are signed in, end other sessions, and an organizati
   await expect(third).toHaveURL(/\/login$/);
 
   await go(page, "/settings");
-  // an organization limit narrows what people can choose, and can be lifted again
-  const auto = page.locator("section").filter({ has: page.getByRole("heading", { name: "Auto-lock" }) });
+  // an organization limit (Settings → Security) narrows what people can choose (Preferences), and can be lifted again
+  const auto = page.locator("section").filter({ has: page.getByRole("heading", { name: "Auto-lock", exact: true }) });
+  const limit = page.locator("section").filter({ has: page.getByRole("heading", { name: "Auto-lock limit" }) });
+  await settingsTab(page, "Preferences");
   await expect(auto.getByRole("option", { name: "Never without activity" })).toHaveCount(1);
-  await auto.getByLabel("Longest auto-lock anyone may choose").selectOption("5");
-  await auto.getByRole("button", { name: "Save limit" }).click();
-  await passwordIfAsked(page, auto.getByText(/Nobody can choose a longer auto-lock than 5 minutes/));
+  await settingsTab(page, "Security");
+  await limit.getByLabel("Longest auto-lock anyone may choose").selectOption("5");
+  await limit.getByRole("button", { name: "Save limit" }).click();
+  await passwordIfAsked(page, limit.getByText(/Nobody can choose a longer auto-lock than 5 minutes/));
+  await settingsTab(page, "Preferences");
   await expect(auto.getByRole("option", { name: "Never without activity" })).toHaveCount(0);
   await expect(auto.getByRole("option", { name: "1 hour without activity" })).toHaveCount(0);
-  await auto.getByLabel("Longest auto-lock anyone may choose").selectOption("0");
-  await auto.getByRole("button", { name: "Save limit" }).click();
-  await passwordIfAsked(page, auto.getByText("The organization no longer limits the auto-lock."));
+  await settingsTab(page, "Security");
+  await limit.getByLabel("Longest auto-lock anyone may choose").selectOption("0");
+  await limit.getByRole("button", { name: "Save limit" }).click();
+  await passwordIfAsked(page, limit.getByText("The organization no longer limits the auto-lock."));
+  await settingsTab(page, "Preferences");
   await expect(auto.getByRole("option", { name: "Never without activity" })).toHaveCount(1);
 });
 
 test("several vaults: create one, move an item into another, rename, and delete it", async ({ page }) => {
   await signIn(page, OWNER);
-  const cards = page.getByRole("list", { name: "Your vaults and the vaults shared with you" });
+  const cards = page.getByRole("table", { name: "Your vaults and the vaults shared with you" });
 
   // the back button leads to the vault cards; a second vault, with its own colour
   await page.getByRole("link", { name: "Back to all vaults" }).click();
@@ -546,19 +553,21 @@ test("several vaults: create one, move an item into another, rename, and delete 
   await accept(page);
   await allItems(page);
 
-  // renaming keeps the colour; the vaults page lists both
-  await page.getByRole("button", { name: "Vault actions for Personal" }).click();
-  await page.getByRole("menuitem", { name: "Vault settings" }).click();
-  await field(page, "Vault name").fill("My logins");
-  await page.getByRole("button", { name: "Rename" }).click();
-  await expect(page.getByText('The vault is now called "My logins".')).toBeVisible();
-  await field(page, "Vault name").fill("Personal");
-  await page.getByRole("button", { name: "Rename" }).click();
-  await expect(page.getByRole("heading", { name: "Personal", exact: true })).toBeVisible();
-  await backToItems(page);
+  // renaming keeps the colour (in the vault's details: there is no separate Vault settings any more); the vaults page lists both
+  const rename = async (from: string, to: string) => {
+    await page.getByRole("button", { name: `Vault actions for ${from}` }).click();
+    await expect(page.getByRole("menuitem", { name: "Vault settings" })).toHaveCount(0);
+    await page.getByRole("menuitem", { name: "Edit name, colour and icon" }).click();
+    const details = page.getByRole("dialog", { name: "Vault details" });
+    await details.getByLabel(/^Name/).fill(to);
+    await details.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("heading", { name: to, exact: true })).toBeVisible();
+  };
+  await rename("Personal", "My logins");
+  await rename("My logins", "Personal");
   await page.getByRole("link", { name: "Vaults", exact: true }).click();
-  await expect(page.getByRole("list", { name: "Your vaults and the vaults shared with you" })).toContainText("Infrastructure");
-  await expect(page.getByRole("list", { name: "Your vaults and the vaults shared with you" })).toContainText("Personal");
+  await expect(page.getByRole("table", { name: "Your vaults and the vaults shared with you" })).toContainText("Infrastructure");
+  await expect(page.getByRole("table", { name: "Your vaults and the vaults shared with you" })).toContainText("Personal");
 
   // deleting asks for the name, and the account password when it is due
   await page.getByRole("button", { name: "Actions for Infrastructure" }).click();
@@ -569,7 +578,7 @@ test("several vaults: create one, move an item into another, rename, and delete 
   await del.getByRole("button", { name: "Delete vault" }).click();
   await passwordIfAsked(page);
   await expect(del).toHaveCount(0);
-  await expect(page.getByRole("list", { name: "Your vaults and the vaults shared with you" })).not.toContainText("Infrastructure");
+  await expect(page.getByRole("table", { name: "Your vaults and the vaults shared with you" })).not.toContainText("Infrastructure");
   await expect(cards.getByRole("button", { name: /^Open / })).toHaveCount(1);
 
   // the last one cannot go
@@ -655,12 +664,12 @@ test("owner invites Bob, shares the vault read-only, then removes him", async ({
   await expect(bob.getByRole("dialog", { name: "Notifications" }).getByText("A vault was shared with you")).toBeVisible();
   await bob.getByRole("button", { name: /^Notifications/ }).click();
   await bob.getByRole("navigation", { name: "Main" }).locator('a[href="/vaults"]').click();
-  await bob.getByRole("list", { name: "Your vaults and the vaults shared with you" }).getByRole("button", { name: "Open Personal" }).click();
+  await bob.getByRole("table", { name: "Your vaults and the vaults shared with you" }).getByRole("button", { name: "Open Personal" }).click();
   await expect(bob.getByText("Leak check")).toBeVisible();
   // read-only: he may look and reveal, but the screen offers nothing that changes or manages (the server refuses it too)
   const leak = bob.getByRole("listitem").filter({ hasText: "Leak check" });
   await expect(leak.getByRole("button", { name: "Show" })).toBeVisible();
-  await expect(leak.getByRole("button", { name: "Copy" })).toBeVisible();
+  await expect(leak.getByRole("button", { name: "Copy the password of Leak check" })).toBeVisible();
   for (const name of ["Edit", "Delete", "Duplicate"]) await expect(leak.getByRole("button", { name })).toHaveCount(0);
   await expect(bob.getByRole("button", { name: "New login" })).toHaveCount(0);
   await expect(bob.getByRole("button", { name: /^Recycle bin/ })).toHaveCount(0);
@@ -698,7 +707,7 @@ test("an administrator gives Bob a role and his menu changes without signing in 
   // the owner makes a role that can read the audit log
   await go(page, "/access/roles");
   await expect(page.getByRole("heading", { name: "Roles", exact: true })).toBeVisible();
-  await expect(page.getByText("built in", { exact: true })).toHaveCount(3); // Admin, Auditor and Member
+  await expect(page.getByText("Built in", { exact: true })).toHaveCount(3); // Admin, Auditor and Member
   await expect(page.getByLabel(/^Confirm with account password/)).toHaveCount(0); // asked in a popup, only when needed
   await page.getByRole("button", { name: "New role" }).click();
   await page.getByLabel("Role name").fill("Log reader");
@@ -718,13 +727,19 @@ test("an administrator gives Bob a role and his menu changes without signing in 
   await expect(page.getByLabel(/^item\.read/)).toHaveCount(0);
   await page.getByRole("button", { name: "Cancel" }).click();
 
-  // give it to Bob; his menu gains Audit the next time the app asks, and the page works
-  await page.getByRole("button", { name: "Change roles of bob@example.com" }).click();
-  await page.getByRole("checkbox", { name: "Log reader" }).check();
-  await page.getByRole("button", { name: "Save roles" }).click();
-  // confirmed moments ago: no password this time
+  // give it to Bob, in his panel in Users; his menu gains Audit the next time the app asks, and the page works
+  await expect(page.getByRole("button", { name: /^Change roles of/ })).toHaveCount(0);
+  await expect(page.getByRole("table", { name: "Roles" }).getByRole("row", { name: "Log reader" })).toBeVisible();
+  await go(page, "/access/users");
+  await page.getByRole("region", { name: "Users" }).getByRole("button", { name: `Open ${BOB.email}` }).click();
+  const bobPanel = page.getByRole("dialog", { name: BOB.email });
+  await bobPanel.getByRole("button", { name: "Roles", exact: true }).click(); // a dropdown with checkboxes, for many roles
+  await bobPanel.getByRole("option", { name: /^Log reader/ }).click();
+  await bobPanel.getByRole("button", { name: "Roles", exact: true }).click();
+  await bobPanel.getByRole("button", { name: "Save roles" }).click();
+  await accept(page); // "are you sure?" (confirmed moments ago: no password this time)
   await expect(page.getByText("Updated the roles of bob@example.com.")).toBeVisible();
-  await expect(appDialog(page)).toHaveCount(0);
+  await bobPanel.getByRole("button", { name: "Close" }).click();
   await refreshMenu(bob);
   await menu(bob).getByRole("link", { name: "Audit", exact: true }).click();
   await expect(bob.getByRole("heading", { name: "Audit log" })).toBeVisible();
@@ -740,7 +755,10 @@ test("an administrator gives Bob a role and his menu changes without signing in 
   await expect(permissions.getByRole("status")).toContainText("Allowed through the Log reader role.");
   await permissions.getByRole("button", { name: "Add a rule" }).click();
   const rule = permissions.getByRole("form", { name: "Add a rule" });
-  await rule.getByLabel("Permission").selectOption("audit.read");
+  await rule.getByRole("button", { name: "Permissions", exact: true }).click();
+  await rule.getByPlaceholder("Search permissions").fill("audit.read");
+  await rule.getByRole("option", { name: /audit\.read/ }).click();
+  await rule.getByRole("button", { name: "Permissions", exact: true }).click();
   await rule.getByLabel("Deny (always wins)").check();
   await rule.getByRole("button", { name: "Add rule" }).click();
   await answer(page, OWNER.password);
@@ -1154,13 +1172,26 @@ test("import a CSV, export it encrypted, and see both in the audit log", async (
   await go(page, "/audit");
   await expect(page.getByText("transfer.import").first()).toBeVisible();
   await expect(page.getByText("transfer.export_encrypted").first()).toBeVisible();
-  // older events are a page further back (the log shows the newest first)
-  for (let i = 0; i < 6 && !(await page.getByText("sharing.revoke").first().isVisible()); i++) await page.getByRole("button", { name: "Load older" }).click();
+  // older events are on later pages (the log shows the newest first); the page is in the address
+  await expect(page.getByRole("button", { name: "Load older" })).toHaveCount(0);
+  const pages = page.getByRole("navigation", { name: "Pages" });
+  await expect(pages).toContainText(/Showing 1–50 of \d/);
+  for (let i = 0; i < 8 && !(await page.getByText("sharing.revoke").first().isVisible()); i++) {
+    await pages.getByRole("button", { name: "Next page" }).click();
+    await expect(pages).toContainText(`Showing ${(i + 1) * 50 + 1}–`); // wait for that page before looking at it
+  }
   await expect(page.getByText("sharing.revoke").first()).toBeVisible();
+  await expect(page).toHaveURL(/page=\d/);
+  await pages.getByRole("button", { name: "First page" }).click();
+  await expect(pages.getByRole("button", { name: "Page 1" })).toHaveAttribute("aria-current", "page");
   await page.getByRole("button", { name: "Verify integrity" }).click();
   await expect(page.getByText("The audit chain is intact.")).toBeVisible();
 
-  // retention: needs the account password, enforces the minimum, keeps the chain verifiable
+  // retention lives in Settings → Data retention (the audit page only shows the log): it needs the account password,
+  // enforces the minimum, and keeps the chain verifiable
+  await expect(page.getByLabel(/^Keep events for/)).toHaveCount(0);
+  await go(page, "/settings");
+  await settingsTab(page, "Data retention");
   const retention = page.locator("form").filter({ has: page.getByLabel(/^Keep events for/) });
   await retention.getByRole("button", { name: "Show settings" }).click();
   await passwordIfAsked(page, page.getByText(/Keeping everything\./));
@@ -1170,6 +1201,7 @@ test("import a CSV, export it encrypted, and see both in the audit log", async (
   await retention.getByRole("button", { name: "Purge now" }).click();
   await accept(page);
   await expect(page.getByText(/old events removed/)).toBeVisible();
+  await go(page, "/audit");
   await page.getByRole("button", { name: "Verify integrity" }).click();
   await expect(page.getByText("The audit chain is intact.")).toBeVisible();
 
@@ -1240,16 +1272,18 @@ test("the recycle bin stays calm, and asks where to restore when the folder is g
   await passwordIfAsked(page);
   await expect(page.getByRole("button", { name: "Old project", exact: true })).toHaveCount(0);
 
-  // the bin is a place, not a warning: not red when open
-  await openBin(page);
+  // the bin is red even when it is not open, so it is easy to find at the foot of the folders
   const bin = page.getByRole("button", { name: /^Recycle bin/ });
+  await expect(bin).toHaveClass(/text-danger/);
+  await openBin(page);
   await expect(bin).toHaveAttribute("aria-current", "true");
-  await expect(bin).not.toHaveClass(/text-danger/);
+  await expect(bin).toHaveClass(/text-danger/);
 
   await page.getByRole("listitem").filter({ hasText: "Project key" }).getByRole("button", { name: "Restore" }).click();
   const to = page.getByRole("dialog", { name: "Restore to…" });
   await expect(to.getByRole("radio", { name: /restore that folder too/ })).toBeChecked();
-  await expect(to.getByRole("radio", { name: /^Top level of/ })).toBeVisible();
+  await expect(to.getByRole("radio", { name: /^Restore to All items/ })).toBeVisible();
+  await expect(to.getByText(/Top level/)).toHaveCount(0);
   await to.getByRole("button", { name: "Restore" }).click();
   await expect(page.getByText('Restored "Project key" to Old project.')).toBeVisible();
   await expect(page.getByRole("button", { name: "Old project", exact: true })).toBeVisible();
@@ -1301,7 +1335,7 @@ test("organization icons: an admin adds one, a vault uses it, and deleting it fa
   await expect(page.getByRole("list", { name: "Organization icons" })).toContainText("Acme logo");
 
   await go(page, "/vaults");
-  const cards = page.getByRole("list", { name: "Your vaults and the vaults shared with you" });
+  const cards = page.getByRole("table", { name: "Your vaults and the vaults shared with you" });
   await page.getByRole("button", { name: "Actions for Personal" }).click();
   await page.getByRole("menuitem", { name: "Edit name, colour and icon" }).click();
   const details = page.getByRole("dialog", { name: "Vault details" });
@@ -1385,8 +1419,9 @@ test("sharing by rules: what matches is shared, and Sync shares what matches lat
   await tagged("Rule demo one");
 
   await go(page, "/sharing/by-me");
-  await page.getByRole("tab", { name: "Shared by rules" }).click();
-  await page.getByRole("button", { name: "New rule" }).click();
+  await expect(page.getByRole("tab", { name: "Shared by rules" })).toHaveCount(0); // one list, no tabs
+  await page.getByRole("button", { name: "New share" }).click();
+  await page.getByRole("menuitem", { name: /^Share by rule/ }).click();
   const editor = page.getByRole("dialog", { name: "New sharing rule" });
   await editor.getByLabel("Name").fill("Demo for Bob");
   await editor.getByLabel("Value of condition 1").fill("rule-demo");
@@ -1410,15 +1445,150 @@ test("sharing by rules: what matches is shared, and Sync shares what matches lat
   await sync.getByRole("button", { name: "Share 1 item" }).click();
   await expect(rule).toContainText("2 items shared");
 
-  // the direct list says which rule shared them
-  await page.getByRole("tab", { name: "Shared directly" }).click();
-  await expect(page.getByText("via rule Demo for Bob").first()).toBeVisible();
+  // the same list says which rule shared them, inside the vault the rule belongs to
+  const personal = page.getByRole("region", { name: /^Shared from / }).filter({ has: page.getByRole("listitem", { name: "Demo for Bob" }) });
+  await expect(personal.getByText("via rule Demo for Bob").first()).toBeVisible();
 
   const bob = await newPage(browser);
   await signIn(bob, BOB);
   await go(bob, "/sharing");
   await expect(bob.getByText("Rule demo one").first()).toBeVisible();
   await expect(bob.getByText("Rule demo two").first()).toBeVisible();
+});
+
+test("settings are a list of sections; the organization's name, look and password length apply everywhere", async ({ page }) => {
+  await signIn(page, OWNER);
+  // the menu starts icon-only, and remembers being opened out; there is no New item button in it
+  const sidebar = page.locator("#sidebar");
+  await expect(sidebar).toHaveAttribute("data-rail", "collapsed");
+  await expect(sidebar.getByRole("button", { name: "New item", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Expand menu" }).click();
+  await expect(sidebar).toHaveAttribute("data-rail", "expanded");
+  expect(await page.evaluate(() => window.localStorage.getItem("pm.sidebar"))).toBe("expanded");
+
+  await go(page, "/settings");
+  await expect(page.getByRole("tablist", { name: "Settings sections" })).toHaveCount(0);
+  const nav = page.getByRole("navigation", { name: "Settings sections" });
+  for (const name of ["Preferences", "Organization", "Branding and display", "Security", "Data retention", "Icons"]) await expect(nav.getByRole("button", { name, exact: true })).toBeVisible();
+  // search looks through every section
+  const search = page.getByPlaceholder("Search settings");
+  await search.fill("time zone");
+  const row = (key: string) => page.locator(`[data-setting="${key}"]`);
+  await expect(row("org.timezone")).toBeVisible();
+  await expect(row("ui.density")).toHaveCount(0);
+  // the time zone is picked from a list, with each zone's offset
+  await expect(row("org.timezone").locator('option[value="Asia/Kuala_Lumpur"]')).toHaveText(/Kuala Lumpur \(GMT\+8\)/);
+  await search.fill("");
+
+  // the name in the menu and the browser tab, the default theme and the density, for everyone
+  const save = async (key: string) => {
+    await row(key).getByRole("button", { name: "Save" }).click();
+    await passwordIfAsked(page, row(key).getByText("Saved."));
+  };
+  await settingsTab(page, "Branding and display");
+  await row("ui.app_name").getByRole("textbox").fill("Acme Vault");
+  await save("ui.app_name");
+  await expect(sidebar).toContainText("Acme Vault");
+  await expect(page).toHaveTitle("Acme Vault");
+  await row("ui.theme").getByRole("combobox").selectOption("dark");
+  await save("ui.theme");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(row("ui.density")).toHaveCount(0);
+  await expect(row("ui.font")).toHaveCount(0);
+  // each person keeps their own theme, font and density in their browser
+  await settingsTab(page, "Preferences");
+  await page.getByLabel("Density").selectOption("compact");
+  await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
+  expect(await page.evaluate(() => window.localStorage.getItem("pm.density"))).toBe("compact");
+  await page.getByRole("button", { name: "Interface font", exact: true }).click();
+  await page.getByRole("option", { name: /^Sora/ }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-font", "sora");
+  await page.getByRole("button", { name: "Interface font", exact: true }).click();
+  await page.getByRole("option", { name: /^Atkinson Hyperlegible/ }).click();
+  await page.getByLabel("Density").selectOption("comfortable");
+  await page.getByLabel("Theme in this browser").selectOption("light");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.getByLabel("Theme in this browser").selectOption("");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  // a longer minimum password length shows in the password rules
+  await settingsTab(page, "Security");
+  await row("security.password_min_length").getByRole("spinbutton").fill("16");
+  await save("security.password_min_length");
+  await go(page, "/account");
+  await page.getByRole("button", { name: "Change password" }).click();
+  const change = page.getByRole("dialog", { name: "Change your account password" });
+  await change.getByLabel(/^New account password/).fill("short one");
+  await expect(change.getByRole("list", { name: "Password rules" })).toContainText("At least 16 characters");
+  await page.keyboard.press("Escape");
+  await expect(change).toHaveCount(0);
+
+  // back to the defaults for the tests after this one
+  await go(page, "/settings");
+  for (const [section, keys] of [
+    ["Branding and display", ["ui.app_name", "ui.theme"]],
+    ["Security", ["security.password_min_length"]],
+  ] as const) {
+    await settingsTab(page, section);
+    for (const key of keys) {
+      await row(key).getByRole("button", { name: "Reset to default" }).click();
+      await passwordIfAsked(page, row(key).getByText("using the default"));
+    }
+  }
+  await expect(page).toHaveTitle("Open Vault");
+  await expect(page.locator("html")).not.toHaveAttribute("data-density", "compact");
+});
+
+test("who is online, a copy button that is always there, and a long menu that scrolls", async ({ page }) => {
+  await signIn(page, OWNER);
+  await go(page, "/access/users");
+  const lists = page.getByRole("navigation", { name: "Show" });
+  await expect(page.getByRole("tablist", { name: "Show" })).toHaveCount(0);
+  await lists.getByRole("button", { name: /^Online/ }).click();
+  const users = page.getByRole("region", { name: "Users" });
+  await expect(users).toContainText(OWNER.email);
+  await expect(users).toContainText("Active now");
+  await users.getByRole("button", { name: `Actions for ${OWNER.email}` }).click();
+  await expect(page.getByRole("menuitem", { name: "Details" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // the Roles page: role cards, no list of people
+  await go(page, "/access/roles");
+  await expect(page.getByRole("table", { name: "Roles" }).getByRole("row", { name: "Admin" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "People", exact: true })).toHaveCount(0);
+
+  await go(page, "/vault");
+  // copying the password needs no hovering first; the details have it too
+  const copy = page.getByRole("button", { name: /^Copy the password of / }).first();
+  await expect(copy).toBeVisible();
+  await expect(copy).toHaveCSS("opacity", "1");
+  // username and password side by side, in line with the row's other buttons
+  const first = (await copy.getAttribute("aria-label"))!.replace("Copy the password of ", "");
+  const row = page.getByRole("listitem").filter({ has: page.getByRole("button", { name: `Copy the password of ${first}`, exact: true }) });
+  const user = row.getByRole("button", { name: `Copy the username of ${first}`, exact: true });
+  await expect(user).toBeVisible();
+  const [a, b, edit] = await Promise.all([user.boundingBox(), copy.boundingBox(), row.getByRole("button", { name: "Edit", exact: true }).boundingBox()]);
+  expect(Math.abs(a!.y - b!.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(b!.y + b!.height / 2 - (edit!.y + edit!.height / 2))).toBeLessThanOrEqual(2);
+  expect(b!.x).toBeGreaterThan(a!.x);
+  const title = (await copy.getAttribute("aria-label"))!.replace("Copy the password of ", "");
+  await page.getByText(title, { exact: true }).first().click();
+  // the details pane has no copy button beside the title (ADR-015); each field keeps its own
+  const details = page.getByRole("region", { name: `Details of ${title}` });
+  await expect(details.getByRole("button", { name: "Copy password", exact: true })).toHaveCount(0);
+  await expect(details.getByRole("button", { name: /^Copy .* from the details$/ }).first()).toBeVisible();
+
+  // the templates menu stays open while it is scrolled
+  await page.getByRole("button", { name: "New item from a template" }).click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await menu.evaluate((el) => {
+    el.scrollTop = 40;
+    el.dispatchEvent(new Event("scroll"));
+  });
+  await page.waitForTimeout(200);
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
 });
 
 // Last: it leaves the owner with two-step verification on, so the tests above sign in with the password alone.

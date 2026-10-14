@@ -42,7 +42,7 @@ Registered in code and seeded to the database. Format: `<resource>.<action>`. Ne
 
 | Permission | Risk | Permission | Risk |
 |---|---|---|---|
-| `dashboard.view` | L | `item.create` | M |
+| `dashboard.view.own` (Overview: your figures), `dashboard.view.org` (the organization's figures) | L / M | `item.create` | M |
 | `vault.menu.view` | L | `item.read` | M |
 | `vault.create` | M | `item.update` | M |
 | `vault.read` | L | `item.delete` | H |
@@ -113,7 +113,11 @@ User A cannot access User B; viewer cannot edit; editor cannot reveal; revoked a
 
 **How a role enters the algorithm.** A role does not add a second kind of decision. For a person, each role they hold becomes an `ALLOW` grant at the organization scope for each permission in it (in the trace as `role:<id>`), exactly like an individual grant. Section 3 is unchanged: an explicit `DENY` beats a role, and no grant means denied.
 
+**Keys in roles (ADR-018).** A role may hold `item.*`: it says *what* a person may do with keys, and owning or sharing a vault says *where*. Both must allow it, so a role never opens a vault. Every `item.*`, every menu, `dashboard.view.own` and `vault.create` sit in the Member role, and an organization may take them out. Each Settings section has a *see* permission (`settings.<section>.view`) next to its *change* permission.
+
 **What a role can never hold.** Permissions that open vault contents come from sharing a vault, which needs a key envelope the administrator does not have. Roles are handed out by administrators, so they may not carry `vault.`, `folder.`, `item.`, `template.`, `custom_field.`, `sharing.` or `export.` permissions (the `*.menu.view` ones, which only show a menu, are fine). `POST /roles` and `PATCH /roles/:id` reject them with `NOT_ASSIGNABLE`.
+
+**A person's own rules (ADR-017).** A rule may *Deny* any permission, vault contents included. It applies in every vault the person opens, their own personal vaults too, and wins over owning or sharing. An *Allow* may not name vault contents (`USE_SHARING`); only menus and `vault.create` are fine. Creating a vault always needs `vault.create`, the first one included. A Deny on `item.reveal` or `item.copy` hides showing and copying passwords in the app. The server never sees a password, so that one is a stop in the app, not a cryptographic one.
 
 **No escalation.** Putting a permission into a role, or giving someone a role that holds it, needs you to hold that permission yourself (`ESCALATION`); you cannot give yourself more roles (`SELF_ESCALATION`). All role changes need step-up (`role.create`, `role.update`, `role.delete`, `role.assign` are critical) and are audited.
 
@@ -181,3 +185,27 @@ Every account-security capability has two halves:
 - **Icons** (`org_icon.manage`, M; in the Admin role): the organization's icon library in Settings → Icons (`settings.action.icons`). Everyone may use the icons.
 - **Sharing rules:** creating one needs `sharing.create` in its vault; each share it makes is an ordinary item share, checked like any other. A rule is its creator's alone (others get 404).
 - **Template files** (`templates.export` L, `templates.import` M): in the Member role by default and switchable there (like self-service, the organization's choice sticks); a per-person Deny rule blocks one person; importing into the organization's library also needs `org_template.manage`. `templates.action.export` / `templates.action.import` drive the buttons.
+
+## 16. Organization settings
+
+Each section of Settings follows a permission, through a role or a person's own Allow or Deny rule ([ADR-011](adr/011-organization-settings-and-branding.md)):
+
+| Section | Permission | Menu action |
+|---|---|---|
+| Organization (time zone, date format, locale, clipboard) | `organization.update` (H, step-up) | `settings.action.organization` |
+| Who can register | `settings.registration.manage` (C, step-up) | `settings.action.registration` |
+| Recovery escrow | `escrow.manage` (C, step-up) | `settings.action.escrow` |
+| Branding and display | `settings.branding.manage` (M, new) | `settings.action.branding` |
+| Security (password length, sign-in attempts, origins, addresses, auto-lock limit) | `security.manage` (H, step-up) | `settings.action.security` |
+| Data retention | `logs.manage_retention` (C, step-up) | `settings.action.retention` |
+| Icons | `org_icon.manage` (M) | `settings.action.icons` |
+
+Everyone may read the public settings (name, look, formats, password length); the allowed origins and addresses are shown only to those who may change them.
+
+**Allowed addresses** apply to every request, sign-in included, before any other check. Exceptions:
+
+- health checks, and the sign-in page's name and look, stay open;
+- the person saving the list must be inside it;
+- `IP_ALLOWLIST_DISABLED=true` in the environment turns it off.
+
+Ending someone's sign-in lock (after too many wrong passwords) is `admin.users.action.unlock_sign_in`, with the same permission as signing people out (`member.revoke_sessions`). See [ADR-012](adr/012-sign-in-protection.md).

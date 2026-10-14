@@ -7,6 +7,9 @@ import { useDialogs } from "@/components/dialogs";
 import { Badge, Button, ErrorText, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { CANCELLED, useStepUp } from "@/lib/step-up";
+import { formatWith } from "@/lib/format";
+import { Picker } from "@/components/picker";
+import { permissionInfo } from "@/lib/permission-labels";
 
 interface Person {
   userId: string;
@@ -19,6 +22,7 @@ interface Role {
   id: string;
   name: string;
   key: string | null;
+  description?: string | null;
 }
 interface Rule {
   id: string;
@@ -36,9 +40,15 @@ interface Check {
 export type PermissionsCan = Record<"roles" | "rulesRead" | "rulesAdd" | "rulesRemove", boolean>;
 
 /** Access to vault contents comes from sharing a vault, never from an organization rule, so those are not offered. */
-const VAULT_PREFIXES = ["vault.", "folder.", "item.", "template.", "custom_field.", "sharing.", "export."];
+/** In menu order of the app: by group, then by what it does. */
+const byGroup = (a: string, b: string) => {
+  const x = permissionInfo(a);
+  const y = permissionInfo(b);
+  return x.group.localeCompare(y.group) || x.label.localeCompare(y.label);
+};
 const msg = (e: unknown) => (e instanceof ApiError && e.code === "INVALID_CREDENTIALS" ? "That is not your account password." : e instanceof ApiError ? e.message : "That did not work");
-const dateFmt = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+const sameSet = (a: Set<string>, b: string[]) => a.size === b.length && b.every((x) => a.has(x));
+const dateFmt = (iso: string) => formatWith(iso, { year: "numeric", month: "short", day: "numeric" });
 
 /**
  * What one person may do in the organization, in one place: their roles, any rules of their own on top (an extra
@@ -52,6 +62,11 @@ export function PermissionsSection({ u, can, onChanged }: { u: Person; can: Perm
   const [rules, setRules] = useState<Rule[] | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
+  // several permissions at once, and rules ticked for removal: one confirmation for all of them
+  const [toAdd, setToAdd] = useState<string[]>([]);
+  // Every permission can be denied; only those that do not open vault contents can be allowed (ADR-017).
+  const [effect, setEffect] = useState<Rule["effect"]>("ALLOW");
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [check, setCheck] = useState<Check | null>(null);
   const [error, setError] = useState<string | null>(null);
   const self = u.you;
@@ -71,7 +86,7 @@ export function PermissionsSection({ u, can, onChanged }: { u: Person; can: Perm
   }, [can.rulesRead, u.userId]);
   useEffect(() => {
     void loadRules();
-    if (can.rulesRead) api<{ permissions: { key: string }[] }>("GET", "/authz/permissions").then((r) => setPermissions(r.permissions.map((p) => p.key).filter((k) => !VAULT_PREFIXES.some((x) => k.startsWith(x)))), () => undefined);
+    if (can.rulesRead) api<{ permissions: { key: string }[] }>("GET", "/authz/permissions").then((r) => setPermissions(r.permissions.map((p) => p.key).sort(byGroup)), () => undefined);
   }, [loadRules, can.rulesRead]);
 
   const assignable = (roles ?? []).filter((r) => r.key !== "member");
@@ -96,14 +111,17 @@ export function PermissionsSection({ u, can, onChanged }: { u: Person; can: Perm
   async function addRule(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const permission = String(f.get("permission"));
-    const effect = String(f.get("effect")) as Rule["effect"];
     const expires = String(f.get("expires") ?? "");
+    if (!toAdd.length) return setError("Choose at least one permission.");
     setError(null);
     try {
-      const body = { userId: u.userId, permission, effect, scopeType: "organization", ...(expires ? { expiresAt: new Date(`${expires}T23:59:59`).toISOString() } : {}) };
-      if (!(await confirmed(() => api("POST", "/authz/grants", body), `${effect === "DENY" ? "Deny" : "Allow"} ${permission} for ${u.email}?`, "Add rule"))) return;
+      const body = { userId: u.userId, permissions: toAdd, effect, ...(expires ? { expiresAt: new Date(`${expires}T23:59:59`).toISOString() } : {}) };
+      const verb = effect === "DENY" ? "Deny" : "Allow";
+      const what = toAdd.length === 1 ? toAdd[0]! : `${toAdd.length} permissions`;
+      if (!(await confirmed(() => api("POST", "/authz/grants/bulk", body), `${verb} ${what} for ${u.email}?`, toAdd.length === 1 ? "Add rule" : `Add ${toAdd.length} rules`))) return;
+      toast(toAdd.length === 1 ? "Added the rule." : `Added ${toAdd.length} rules.`);
       setAdding(false);
+      setToAdd([]);
       setCheck(null);
       await loadRules();
     } catch (err) {
@@ -111,10 +129,14 @@ export function PermissionsSection({ u, can, onChanged }: { u: Person; can: Perm
     }
   }
 
-  async function removeRule(r: Rule) {
+  /** Removes one rule, or every ticked one: one confirmation either way. */
+  async function removeRules(list: Rule[]) {
+    if (!list.length) return;
     setError(null);
     try {
-      if (!(await confirmed(() => api("DELETE", `/authz/grants/${r.id}`), `Remove the rule ${r.effect === "DENY" ? "denying" : "allowing"} ${r.permission}?`, "Remove rule", true))) return;
+      const title = list.length === 1 ? `Remove the rule ${list[0]!.effect === "DENY" ? "denying" : "allowing"} ${list[0]!.permission}?` : `Remove ${list.length} rules from ${u.email}?`;
+      if (!(await confirmed(() => api("POST", "/authz/grants/bulk-delete", { ids: list.map((r) => r.id) }), title, list.length === 1 ? "Remove rule" : `Remove ${list.length} rules`, true))) return;
+      setTicked(new Set());
       setCheck(null);
       await loadRules();
     } catch (err) {
@@ -165,25 +187,21 @@ export function PermissionsSection({ u, can, onChanged }: { u: Person; can: Perm
         ) : can.roles && !self && roles ? (
           <>
             <p className="text-xs text-muted">Everyone has the Member role. Roles never give access to vault contents.</p>
-            {assignable.map((r) => (
-              <label key={r.id} className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 accent-brand"
-                  checked={picked.has(r.id)}
-                  onChange={(e) => {
-                    const n = new Set(picked);
-                    if (e.target.checked) n.add(r.id);
-                    else n.delete(r.id);
-                    setPicked(n);
-                  }}
-                />
-                {r.name}
-              </label>
-            ))}
-            <Button size="sm" variant="ghost" onClick={() => void saveRoles()}>
-              Save roles
-            </Button>
+            <div className="flex flex-wrap items-start gap-2">
+              <Picker
+                label="Roles"
+                multiple
+                className="min-w-0 flex-1"
+                placeholder="Member only"
+                searchPlaceholder="Search roles"
+                options={assignable.map((r) => ({ value: r.id, label: r.name, hint: r.description ?? undefined }))}
+                value={[...picked]}
+                onChange={(v) => setPicked(new Set(v))}
+              />
+              <Button variant="ghost" onClick={() => void saveRoles()} disabled={sameSet(picked, u.roles.map((r) => r.id))}>
+                Save roles
+              </Button>
+            </div>
           </>
         ) : (
           <p className="flex flex-wrap gap-1.5">
@@ -208,42 +226,104 @@ export function PermissionsSection({ u, can, onChanged }: { u: Person; can: Perm
           ) : rules.length === 0 ? (
             <p className="text-sm text-muted">None.</p>
           ) : (
+            <div className="space-y-1.5">
+            {can.rulesRemove && !self && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="inline-flex items-center gap-2 font-semibold">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 accent-brand"
+                    aria-label="Select all rules"
+                    checked={ticked.size === rules.length}
+                    onChange={(e) => setTicked(e.target.checked ? new Set(rules.map((r) => r.id)) : new Set())}
+                  />
+                  {ticked.size ? `${ticked.size} selected` : "Select all"}
+                </label>
+                {ticked.size > 0 && (
+                  <Button size="sm" variant="danger" icon={Trash2} onClick={() => void removeRules(rules.filter((r) => ticked.has(r.id)))}>
+                    Remove selected ({ticked.size})
+                  </Button>
+                )}
+              </div>
+            )}
             <ul aria-label="Extra rules" className="divide-y divide-line rounded-xl bg-raised/60 px-3">
               {rules.map((r) => (
                 <li key={r.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                  {can.rulesRemove && !self && (
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-brand"
+                      aria-label={`Select the rule for ${r.permission}`}
+                      checked={ticked.has(r.id)}
+                      onChange={(e) => {
+                        const n = new Set(ticked);
+                        if (e.target.checked) n.add(r.id);
+                        else n.delete(r.id);
+                        setTicked(n);
+                      }}
+                    />
+                  )}
                   <Badge tone={r.effect === "DENY" ? "danger" : "ok"}>{r.effect === "DENY" ? "Deny" : "Allow"}</Badge>
-                  <code className="min-w-0 flex-1 truncate font-mono text-xs">{r.permission}</code>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm">{permissionInfo(r.permission).label}</span>
+                    <code className="block truncate font-mono text-[11px] text-muted">{r.permission}</code>
+                  </span>
                   <span className="text-xs text-muted">{r.expiresAt ? `until ${dateFmt(r.expiresAt)}` : "no end date"}</span>
                   {can.rulesRemove && !self && (
-                    <button type="button" onClick={() => void removeRule(r)} aria-label={`Remove the rule for ${r.permission}`} className="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger">
+                    <button type="button" onClick={() => void removeRules([r])} aria-label={`Remove the rule for ${r.permission}`} className="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger">
                       <Trash2 className="h-4 w-4" aria-hidden />
                     </button>
                   )}
                 </li>
               ))}
             </ul>
+            </div>
           )}
           {can.rulesAdd &&
             !self &&
             (adding ? (
               <form onSubmit={addRule} aria-label="Add a rule" className="space-y-3 rounded-xl p-3 ring-1 ring-line">
-                <label className="block space-y-1.5 text-sm">
-                  <span className="text-[13px] font-semibold">Permission</span>
-                  <select name="permission" required className={select}>
-                    {permissions.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="space-y-1.5 text-sm">
+                  <span className="text-[13px] font-semibold">Permissions</span>
+                  <Picker
+                    label="Permissions"
+                    multiple
+                    placeholder="Choose one or more"
+                    searchPlaceholder="Search permissions"
+                    options={permissions.map((p) => {
+                      const i = permissionInfo(p);
+                      return {
+                        value: p,
+                        label: `${i.group} › ${i.label}`,
+                        hint: i.content ? `${p} · Deny only: access to vault contents is given by sharing` : p,
+                        disabled: !!rules?.some((r) => r.permission === p) || (effect === "ALLOW" && i.content),
+                      };
+                    })}
+                    value={toAdd}
+                    onChange={setToAdd}
+                  />
+                  <span className="block text-xs text-muted">
+                    Greyed out: it already has a rule{effect === "ALLOW" ? ", or it opens vault contents (vaults, keys, folders, templates), which only a Deny can name" : ""}. A Deny applies in every vault the person opens, their own included.
+                  </span>
+                </div>
                 <fieldset className="flex flex-wrap gap-4 text-sm">
                   <legend className="mb-1.5 text-[13px] font-semibold">Effect</legend>
                   <label className="flex items-center gap-2">
-                    <input type="radio" name="effect" value="ALLOW" defaultChecked className="accent-brand" /> Allow
+                    <input
+                      type="radio"
+                      name="effect"
+                      value="ALLOW"
+                      checked={effect === "ALLOW"}
+                      onChange={() => {
+                        setEffect("ALLOW");
+                        setToAdd((t) => t.filter((p) => !permissionInfo(p).content));
+                      }}
+                      className="accent-brand"
+                    />{" "}
+                    Allow
                   </label>
                   <label className="flex items-center gap-2">
-                    <input type="radio" name="effect" value="DENY" className="accent-brand" /> Deny (always wins)
+                    <input type="radio" name="effect" value="DENY" checked={effect === "DENY"} onChange={() => setEffect("DENY")} className="accent-brand" /> Deny (always wins)
                   </label>
                 </fieldset>
                 <label className="block space-y-1.5 text-sm">
@@ -251,11 +331,19 @@ export function PermissionsSection({ u, can, onChanged }: { u: Person; can: Perm
                   <input name="expires" type="date" className={select} />
                 </label>
                 <div className="flex justify-end gap-2">
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setAdding(false)}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setAdding(false);
+                      setToAdd([]);
+                    }}
+                  >
                     Cancel
                   </Button>
-                  <Button type="submit" size="sm">
-                    Add rule
+                  <Button type="submit" size="sm" disabled={!toAdd.length}>
+                    {toAdd.length > 1 ? `Add ${toAdd.length} rules` : "Add rule"}
                   </Button>
                 </div>
               </form>
@@ -275,10 +363,16 @@ export function PermissionsSection({ u, can, onChanged }: { u: Person; can: Perm
             <label className="min-w-0 flex-1 space-y-1.5 text-sm">
               <span className="block text-xs text-muted">Could {self ? "you" : "they"} use…</span>
               <select name="permission" aria-label="Permission to check" className={select} onChange={() => setCheck(null)}>
-                {permissions.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
+                {[...new Set(permissions.map((p) => permissionInfo(p).group))].map((g) => (
+                  <optgroup key={g} label={g}>
+                    {permissions
+                      .filter((p) => permissionInfo(p).group === g)
+                      .map((p) => (
+                        <option key={p} value={p}>
+                          {permissionInfo(p).label} ({p})
+                        </option>
+                      ))}
+                  </optgroup>
                 ))}
               </select>
             </label>

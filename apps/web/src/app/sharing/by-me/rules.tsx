@@ -15,14 +15,15 @@ import { clsx } from "clsx";
 import { Fingerprint, ListFilter, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Modal } from "@/components/modal";
-import { Badge, Button, EmptyState, ErrorText, Notice, inputClass } from "@/components/ui";
-import { VaultEdge } from "@/components/vault-edge";
+import { Badge, Button, ErrorText, Notice, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { folderList, folderPath, loadVaultData, type VaultData } from "@/lib/items";
 import { fingerprintOf, lookupRecipient, removeFromScope, type Recipient } from "@/lib/scope-share";
 import { useSession } from "@/lib/session";
 import { FIELD_LABEL, MAX_SYNC_ITEMS, MAX_SYNC_REMOVALS, OP_LABEL, checkRecipients, describeConditions, executeSync, matchingItems, planSync, type KeyProblem, type SyncPlan } from "@/lib/share-rules";
 import { useDialogs } from "@/components/dialogs";
+import { formatDate } from "@/lib/format";
+import { When } from "@/components/time-zone";
 
 interface ServerRule {
   id: string;
@@ -39,7 +40,6 @@ interface Loaded extends ServerRule {
 }
 
 const msg = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "That did not work");
-const ago = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "never");
 const toServer = (r: ShareRuleRecipient) => ({ userId: r.userId, level: r.level, expiresAt: r.expiresAt ?? null });
 /** Who already has the whole vault (they need no item shares). */
 async function vaultMembersOf(vaultId: string): Promise<Set<string>> {
@@ -49,18 +49,13 @@ async function vaultMembersOf(vaultId: string): Promise<Set<string>> {
 
 /**
  * Sharing by rules: "share the items that match these conditions with these people". Your browser does the matching
- * (the server cannot read items) and shares each matching item; Sync shares what matches since.
+ * (the server cannot read items) and shares each matching item; Sync shares what matches since. "Shared by me" shows
+ * each vault's rules above what it shares.
  */
-export function RulesTab() {
-  const { account, vaults } = useSession();
-  const { toast } = useDialogs();
-  const owned = useMemo(() => vaults.filter((v) => v.owner !== false), [vaults]);
+export function useShareRules() {
+  const { account } = useSession();
   const [rules, setRules] = useState<Loaded[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<Loaded | "new" | null>(null);
-  const [syncing, setSyncing] = useState<Loaded | null>(null);
-  const [deleting, setDeleting] = useState<Loaded | null>(null);
-
   const load = useCallback(async () => {
     if (!account) return;
     try {
@@ -74,113 +69,103 @@ export function RulesTab() {
   useEffect(() => {
     void load();
   }, [load]);
+  return { rules, error, load };
+}
+export type { Loaded as LoadedRule };
 
+/** One rule: what it matches, who gets the matches, how much it shared, and Sync / Edit / Delete. */
+export function RuleRow({ rule: r, vault, onSync, onEdit, onDelete }: { rule: Loaded; vault: OpenedVault | undefined; onSync: () => void; onEdit: () => void; onDelete: () => void }) {
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-2xl text-sm text-muted">
-          Share the items that match conditions, for example every item tagged <em>prod</em>, with chosen people. Your browser finds the matches, because the server cannot read your items.
-          Items you add later are shared when you press Sync.
-        </p>
-        {owned.length > 0 && (
-          <Button icon={Plus} onClick={() => setEditing("new")}>
-            New rule
+    <li aria-label={r.def?.name ?? "Unreadable rule"} className="px-4 py-3">
+      <div className="flex flex-wrap items-start gap-3">
+        <span aria-hidden className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-info-soft text-info">
+          <ListFilter className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="flex flex-wrap items-center gap-2 font-medium">
+            {r.def?.name ?? "(this rule cannot be opened)"}
+            <Badge tone="info">rule</Badge>
+          </p>
+          {r.def && (
+            <p className="text-sm text-muted">
+              {r.def.scope.kind === "folder" ? "In one folder: " : "Anywhere in the vault: "}
+              {describeConditions(r.def)}
+            </p>
+          )}
+          <p className="flex flex-wrap items-center gap-1.5 text-sm">
+            {r.recipients.map((x) => (
+              <Badge key={x.userId} tone={x.level === "edit" ? "ok" : "neutral"}>
+                {x.email ?? "someone who left"} · {x.level === "edit" ? "read and edit" : "read only"}
+              </Badge>
+            ))}
+          </p>
+          <p className="text-xs text-muted">
+            {r.items.length} {r.items.length === 1 ? "item" : "items"} shared · last synced {r.lastSyncedAt ? <When at={r.lastSyncedAt} /> : "never"}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap gap-1.5">
+          <Button size="sm" icon={RefreshCw} disabled={!r.def || !vault} onClick={onSync} aria-label={`Sync ${r.def?.name ?? "rule"}`}>
+            Sync
           </Button>
-        )}
+          <Button size="sm" variant="ghost" icon={Pencil} disabled={!r.def || !vault} onClick={onEdit} aria-label={`Edit ${r.def?.name ?? "rule"}`}>
+            Edit
+          </Button>
+          <Button size="sm" variant="ghost" icon={Trash2} onClick={onDelete} aria-label={`Delete ${r.def?.name ?? "rule"}`}>
+            Delete
+          </Button>
+        </div>
       </div>
-      <ErrorText error={error} />
-      {rules === null ? (
-        <p className="text-sm text-muted">Loading…</p>
-      ) : rules.length === 0 ? (
-        <EmptyState icon={ListFilter} title="No sharing rules yet">
-          A rule shares the items of a vault or a folder that match what you choose: a title, a username, a tag or a website.
-        </EmptyState>
-      ) : (
-        <ul aria-label="Sharing rules" className="space-y-3">
-          {rules.map((r) => {
-            const vault = vaults.find((v) => v.id === r.vaultId);
-            return (
-              <li key={r.id} aria-label={r.def?.name ?? "Unreadable rule"} className="surface p-4">
-                <div className="flex flex-wrap items-start gap-3">
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <p className="flex flex-wrap items-center gap-2 font-semibold">
-                      {vault && <VaultEdge vault={vault} />}
-                      {r.def?.name ?? "(this rule cannot be opened)"}
-                      <span className="text-xs font-normal text-muted">in {vault?.meta.name ?? "a vault you no longer have"}</span>
-                    </p>
-                    {r.def && (
-                      <p className="text-sm text-muted">
-                        {r.def.scope.kind === "folder" ? "In one folder: " : "Anywhere in the vault: "}
-                        {describeConditions(r.def)}
-                      </p>
-                    )}
-                    <p className="flex flex-wrap items-center gap-1.5 text-sm">
-                      {r.recipients.map((x) => (
-                        <Badge key={x.userId} tone={x.level === "edit" ? "ok" : "neutral"}>
-                          {x.email ?? "someone who left"} · {x.level === "edit" ? "read and edit" : "read only"}
-                        </Badge>
-                      ))}
-                    </p>
-                    <p className="text-xs text-muted">
-                      {r.items.length} {r.items.length === 1 ? "item" : "items"} shared · last synced {ago(r.lastSyncedAt)}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap gap-1.5">
-                    <Button size="sm" icon={RefreshCw} disabled={!r.def || !vault} onClick={() => setSyncing(r)} aria-label={`Sync ${r.def?.name ?? "rule"}`}>
-                      Sync
-                    </Button>
-                    <Button size="sm" variant="ghost" icon={Pencil} disabled={!r.def || !vault} onClick={() => setEditing(r)} aria-label={`Edit ${r.def?.name ?? "rule"}`}>
-                      Edit
-                    </Button>
-                    <Button size="sm" variant="ghost" icon={Trash2} onClick={() => setDeleting(r)} aria-label={`Delete ${r.def?.name ?? "rule"}`}>
-                      Delete
-                    </Button>
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+    </li>
+  );
+}
 
-      {editing && (
-        <RuleEditor
-          rule={editing === "new" ? null : editing}
-          vaults={owned}
-          onClose={() => setEditing(null)}
-          onSaved={async (saved, shareNow) => {
-            setEditing(null);
-            await load();
-            if (shareNow) setSyncing(saved);
-            else toast("Saved the rule.");
-          }}
-        />
-      )}
-      {syncing?.def && vaults.find((v) => v.id === syncing.vaultId) && (
-        <SyncDialog
-          rule={syncing as Loaded & { def: ShareRuleDef }}
-          vault={vaults.find((v) => v.id === syncing.vaultId)!}
-          onClose={() => setSyncing(null)}
-          onDone={async (text) => {
-            setSyncing(null);
-            toast(text);
-            await load();
-          }}
-        />
-      )}
-      {deleting && (
-        <DeleteRuleDialog
-          rule={deleting}
-          vault={vaults.find((v) => v.id === deleting.vaultId) ?? null}
-          onClose={() => setDeleting(null)}
-          onDone={async (text) => {
-            setDeleting(null);
-            toast(text);
-            await load();
-          }}
-        />
-      )}
-    </div>
+/** What a rule's buttons open: the editor (new or existing), the Sync preview, and the delete question. */
+export type RuleDialog = { kind: "edit"; rule: Loaded | null } | { kind: "sync"; rule: Loaded } | { kind: "delete"; rule: Loaded } | null;
+
+export function RuleDialogs({ dialog, setDialog, onChanged }: { dialog: RuleDialog; setDialog: (d: RuleDialog) => void; onChanged: () => Promise<void> }) {
+  const { vaults } = useSession();
+  const { toast } = useDialogs();
+  const owned = useMemo(() => vaults.filter((v) => v.owner !== false), [vaults]);
+  if (!dialog) return null;
+  if (dialog.kind === "edit")
+    return (
+      <RuleEditor
+        rule={dialog.rule}
+        vaults={owned}
+        onClose={() => setDialog(null)}
+        onSaved={async (saved, shareNow) => {
+          setDialog(null);
+          await onChanged();
+          if (shareNow) setDialog({ kind: "sync", rule: saved });
+          else toast("Saved the rule.");
+        }}
+      />
+    );
+  const vault = vaults.find((v) => v.id === dialog.rule.vaultId);
+  if (dialog.kind === "sync")
+    return dialog.rule.def && vault ? (
+      <SyncDialog
+        rule={dialog.rule as Loaded & { def: ShareRuleDef }}
+        vault={vault}
+        onClose={() => setDialog(null)}
+        onDone={async (text) => {
+          setDialog(null);
+          toast(text);
+          await onChanged();
+        }}
+      />
+    ) : null;
+  return (
+    <DeleteRuleDialog
+      rule={dialog.rule}
+      vault={vault ?? null}
+      onClose={() => setDialog(null)}
+      onDone={async (text) => {
+        setDialog(null);
+        toast(text);
+        await onChanged();
+      }}
+    />
   );
 }
 
@@ -330,7 +315,7 @@ function RuleEditor({ rule, vaults, onClose, onSaved }: { rule: Loaded | null; v
                 <li key={r.userId} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
                   <span className="min-w-0 flex-1 truncate">{r.email}</span>
                   <Badge tone={r.level === "edit" ? "ok" : "neutral"}>{r.level === "edit" ? "Read and edit" : "Read only"}</Badge>
-                  {r.expiresAt && <span className="text-xs text-muted">until {new Date(r.expiresAt).toLocaleDateString()}</span>}
+                  {r.expiresAt && <span className="text-xs text-muted">until {formatDate(r.expiresAt)}</span>}
                   <button type="button" aria-label={`Remove ${r.email}`} onClick={() => setRecipients(recipients.filter((x) => x.userId !== r.userId))} className="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-danger-soft hover:text-danger">
                     <X className="h-4 w-4" aria-hidden />
                   </button>

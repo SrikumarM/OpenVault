@@ -456,9 +456,15 @@ const auditRefine = <T extends { before?: string; after?: string; order: "desc" 
 const auditRefineMessage = { message: "Use before with newest first, after with oldest first, and a start before the end" };
 
 export const auditQuerySchema = z
-  .object({ ...auditFilters, limit: z.coerce.number().int().min(1).max(500).default(50) })
+  .object({
+    ...auditFilters,
+    limit: z.coerce.number().int().min(1).max(500).default(50),
+    /** Page number (from 1). The answer then also says how many events and pages there are. Not with a cursor. */
+    page: z.coerce.number().int().min(1).max(100_000).optional(),
+  })
   .strict()
-  .refine(auditRefine, auditRefineMessage);
+  .refine(auditRefine, auditRefineMessage)
+  .refine((q) => !(q.page && (q.before || q.after)), { message: "Use a page or a cursor, not both" });
 export type AuditQuery = z.infer<typeof auditQuerySchema>;
 
 /** The same filters for the CSV download, which may hold more events. */
@@ -529,6 +535,19 @@ export const grantSchema = z
   })
   .strict();
 export type GrantRequest = z.infer<typeof grantSchema>;
+
+/** Several rules for one person at once (one confirmation, one transaction). Organization scope only. */
+export const grantBulkSchema = z
+  .object({
+    userId: idSchema,
+    permissions: z.array(permissionNameSchema).min(1).max(100),
+    effect: z.enum(["ALLOW", "DENY"]),
+    expiresAt: z.string().datetime().optional(),
+  })
+  .strict();
+export type GrantBulkRequest = z.infer<typeof grantBulkSchema>;
+export const grantBulkDeleteSchema = z.object({ ids: z.array(idSchema).min(1).max(100) }).strict();
+export type GrantBulkDeleteRequest = z.infer<typeof grantBulkDeleteSchema>;
 
 // ---- Roles and the menu ----
 
@@ -614,6 +633,9 @@ export const passkeySignInOptionsSchema = z.object({ email: emailSchema }).stric
 export type PasskeySignInOptionsRequest = z.infer<typeof passkeySignInOptionsSchema>;
 export const passkeySignInSchema = z.object({ challengeId: b64u(16, 16), response: z.record(z.unknown()) }).strict();
 export type PasskeySignInRequest = z.infer<typeof passkeySignInSchema>;
+/** Passkey sign-in, second step for someone with an authenticator app: the ticket from the passkey step and a code. */
+export const passkeySignInMfaSchema = z.object({ ticket: z.string().regex(/^[A-Za-z0-9_-]{40,64}$/), totp: z.string().min(6).max(20) }).strict();
+export type PasskeySignInMfaRequest = z.infer<typeof passkeySignInMfaSchema>;
 export type PasskeyVerifyRequest = z.infer<typeof passkeyVerifySchema>;
 
 export const passkeyOptionsSchema = z.object({ email: emailSchema, authKey: authKeySchema }).strict();
@@ -640,11 +662,11 @@ export function characterKinds(password: string): number {
  * The rules every new password and passphrase follows, with plain labels the forms show as a checklist. They count
  * characters as people see them (so an emoji is one).
  */
-export function passwordRules(password: string, email?: string): PasswordRule[] {
+export function passwordRules(password: string, email?: string, min: number = PASSWORD_MIN_LENGTH): PasswordRule[] {
   const length = [...password].length;
   const name = (email ?? "").split("@")[0]!.toLowerCase();
   return [
-    { key: "length", label: `At least ${PASSWORD_MIN_LENGTH} characters`, ok: length >= PASSWORD_MIN_LENGTH },
+    { key: "length", label: `At least ${min} characters`, ok: length >= min },
     {
       key: "mix",
       label: `Three of: lowercase, uppercase, numbers, symbols (or ${PASSPHRASE_LENGTH}+ characters)`,
@@ -656,13 +678,15 @@ export function passwordRules(password: string, email?: string): PasswordRule[] 
 }
 
 /** The first rule a password breaks, as a sentence, or null when it follows them all. */
-export function passwordProblem(password: string, email?: string): string | null {
-  const broken = passwordRules(password, email).find((r) => !r.ok);
+export function passwordProblem(password: string, email?: string, min: number = PASSWORD_MIN_LENGTH): string | null {
+  const broken = passwordRules(password, email, min).find((r) => !r.ok);
   if (!broken) return null;
   return {
-    length: `Use at least ${PASSWORD_MIN_LENGTH} characters.`,
+    length: `Use at least ${min} characters.`,
     mix: `Mix three kinds of characters (lowercase, uppercase, numbers, symbols), or use ${PASSPHRASE_LENGTH} or more characters.`,
     email: "Do not use your email address, or the name before @, as the password.",
     edges: "Remove the space at the start or end.",
   }[broken.key];
 }
+
+export * from "./settings";

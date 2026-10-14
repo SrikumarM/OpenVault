@@ -5,6 +5,7 @@ import { useState } from "react";
 import { PasswordChecklist } from "./password-rules";
 import { StrengthMeter } from "./strength-meter";
 import { Field } from "./ui";
+import { currentBranding } from "@/lib/branding";
 
 /**
  * The account password, chosen with a confirmation. It signs you in (with two-step verification) and unlocks your data
@@ -23,7 +24,7 @@ export function PasswordFields({ newLabel = "", email: given }: { newLabel?: str
           type="password"
           label={newLabel ? `${newLabel}account password` : "Account password"}
           required
-          minLength={12}
+          minLength={currentBranding().passwordMinLength}
           autoComplete="new-password"
           value={pw}
           aria-describedby="password-rules"
@@ -45,7 +46,7 @@ export function PasswordFields({ newLabel = "", email: given }: { newLabel?: str
 /** Checks the fields of `PasswordFields` against the rules; returns an error message or the password. */
 export function readPassword(f: FormData, email?: string): { error: string } | { password: string } {
   const password = String(f.get("password") ?? "");
-  const problem = passwordProblem(password, email ?? (f.get("email") ? String(f.get("email")) : undefined));
+  const problem = passwordProblem(password, email ?? (f.get("email") ? String(f.get("email")) : undefined), currentBranding().passwordMinLength);
   if (problem) return { error: problem };
   if (password !== String(f.get("confirm") ?? "")) return { error: "The account passwords do not match." };
   return { password };

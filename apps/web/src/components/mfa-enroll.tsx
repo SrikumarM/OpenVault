@@ -6,6 +6,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { encode } from "uqr";
 import { ApiError } from "@/lib/api";
 import { Button, ErrorText } from "./ui";
+import { currentBranding } from "@/lib/branding";
 
 /** What the server hands over when two-step verification has to be set up at sign-in. */
 export interface EnrollDetails {
@@ -88,7 +89,7 @@ export function MfaEnroll({
   };
 
   if (backup) {
-    const text = `Open Vault backup codes for ${email}\nEach code works once, instead of a code from the app.\n\n${backup.join("\n")}\n`;
+    const text = `${currentBranding().appName} backup codes for ${email}\nEach code works once, instead of a code from the app.\n\n${backup.join("\n")}\n`;
     return (
       <div className="space-y-5">
         <div>

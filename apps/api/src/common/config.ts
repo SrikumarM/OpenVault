@@ -35,6 +35,8 @@ const schema = z
     ITEM_HISTORY_MAX: z.coerce.number().int().min(0).max(100).default(10),
     /** Days a deleted item stays in the recycle bin before it is erased for good (0 keeps it until someone empties the bin). */
     TRASH_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(30),
+    /** Emergency switch: ignore the organization's allowed-address list (Settings → Security), e.g. after a lock-out. */
+    IP_ALLOWLIST_DISABLED: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   })
   .refine((c) => !!c.SMTP_URL === !!c.SMTP_FROM, {
     path: ["SMTP_URL"],

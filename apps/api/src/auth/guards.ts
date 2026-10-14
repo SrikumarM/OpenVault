@@ -8,6 +8,7 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import type { Request } from "express";
+import { SettingsService } from "../settings/settings.service";
 import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ActiveSession, readCookie, SESSION_COOKIE, SessionService } from "./session.service";
 
@@ -46,15 +47,24 @@ export class SessionGuard implements CanActivate {
   }
 }
 
-/** Applied globally: state-changing requests must come from the configured web origin. */
+/**
+ * Applied globally: state-changing requests must come from the app's own web origin, or from one of the origins the
+ * organization allowed (Settings → Security). The CSRF token and the session cookie are still required.
+ */
 @Injectable()
 export class OriginGuard implements CanActivate {
-  constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {}
+  constructor(
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly settings: SettingsService,
+  ) {}
 
-  canActivate(ctx: ExecutionContext): boolean {
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<Request>();
     if (!UNSAFE.has(req.method)) return true;
-    if (req.headers.origin !== this.config.WEB_ORIGIN) {
+    const origin = req.headers.origin;
+    if (origin === this.config.WEB_ORIGIN) return true;
+    const extra = await this.settings.get<string[]>("security.cors_origins");
+    if (!origin || !extra.includes(origin)) {
       throw new ForbiddenException({ code: "ORIGIN_INVALID", message: "Request origin not allowed" });
     }
     return true;

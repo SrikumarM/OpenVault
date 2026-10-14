@@ -13,23 +13,15 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { isPermission, PERMISSIONS } from "@pm/authorization";
-import {
-  grantSchema,
-  grantsQuerySchema,
-  idSchema,
-  simulateSchema,
-  type GrantRequest,
-  type GrantsQuery,
-  type SimulateRequest,
-} from "@pm/validation";
+import { grantSchema, grantsQuerySchema, idSchema, simulateSchema, type GrantRequest, type GrantsQuery, type SimulateRequest, grantBulkSchema, grantBulkDeleteSchema, type GrantBulkRequest, type GrantBulkDeleteRequest } from "@pm/validation";
 import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
+import { isContentPermission } from "../rbac/system-roles";
 
 /** Vault content permissions are never handed out by administrators: they come from sharing, which needs a key envelope. */
-const VAULT_PREFIXES = ["vault.", "folder.", "item.", "custom_field.", "sharing.", "export."];
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
 
 @Controller("authz")
@@ -94,7 +86,8 @@ export class AuthzController {
     const me = req.session.userId;
     const orgId = await this.access.requireOrg(me, "permission.assign", req.session.stepUpAt);
     if (!isPermission(body.permission)) throw new BadRequestException({ code: "INVALID_PERMISSION", message: "Unknown permission" });
-    const isVaultPermission = VAULT_PREFIXES.some((p) => body.permission.startsWith(p));
+    // Menus (`*.menu.view`) are fine as a person's rule; what opens vault contents is not (ADR-016).
+    const isVaultPermission = isContentPermission(body.permission);
 
     const target = await this.prisma.membership.findFirst({ where: { orgId, userId: body.userId } });
     if (!target) throw notFound();
@@ -137,6 +130,62 @@ export class AuthzController {
       return g;
     });
     return { id: grant.id };
+  }
+
+  /**
+   * Several rules for one person in one go (one confirmation, one transaction, one audit event per rule). A permission
+   * that already has the same rule is skipped. Organization scope only.
+   */
+  @Post("grants/bulk")
+  @HttpCode(201)
+  async assignMany(@Body(new ZodPipe(grantBulkSchema)) body: GrantBulkRequest, @Req() req: AuthedRequest) {
+    const me = req.session.userId;
+    const orgId = await this.access.requireOrg(me, "permission.assign", req.session.stepUpAt);
+    const target = await this.prisma.membership.findFirst({ where: { orgId, userId: body.userId } });
+    if (!target) throw notFound();
+    const wanted = [...new Set(body.permissions)];
+    for (const p of wanted) {
+      if (!isPermission(p)) throw new BadRequestException({ code: "INVALID_PERMISSION", message: `Unknown permission: ${p}` });
+      if (body.effect === "ALLOW") {
+        if (isContentPermission(p)) throw new BadRequestException({ code: "USE_SHARING", message: "Access to vault contents is granted by sharing the vault, not here" });
+        await this.access.requireOrg(me, p, req.session.stepUpAt); // no escalation
+      }
+    }
+    const existing = new Set(
+      (await this.prisma.grant.findMany({ where: { userId: body.userId, effect: body.effect, scopeType: "organization", scopeId: orgId, permission: { in: wanted } }, select: { permission: true } })).map((g) => g.permission),
+    );
+    const add = wanted.filter((p) => !existing.has(p));
+    const ids = await this.prisma.$transaction(async (tx) => {
+      const out: string[] = [];
+      for (const permission of add) {
+        const g = await tx.grant.create({ data: { userId: body.userId, permission, effect: body.effect, scopeType: "organization", scopeId: orgId, expiresAt: body.expiresAt ? new Date(body.expiresAt) : null } });
+        out.push(g.id);
+        await this.audit.append({ actorId: me, action: "permission.assign", resource: `user:${body.userId}`, outcome: "success", ip: req.ip, detail: { permission, effect: body.effect, scopeType: "organization", scopeId: orgId, bulk: true } }, tx);
+      }
+      if (out.length) await tx.user.update({ where: { id: body.userId }, data: { permVersion: { increment: 1 } } });
+      return out;
+    });
+    return { ids, added: add.length, skipped: wanted.length - add.length };
+  }
+
+  /** Several rules removed in one go (one confirmation, one transaction). */
+  @Post("grants/bulk-delete")
+  @HttpCode(200)
+  async revokeMany(@Body(new ZodPipe(grantBulkDeleteSchema)) body: GrantBulkDeleteRequest, @Req() req: AuthedRequest) {
+    const me = req.session.userId;
+    const orgId = await this.access.requireOrg(me, "permission.revoke", req.session.stepUpAt);
+    const grants = await this.prisma.grant.findMany({ where: { id: { in: [...new Set(body.ids)] } } });
+    const members = new Set((await this.prisma.membership.findMany({ where: { orgId, userId: { in: grants.map((g) => g.userId) } }, select: { userId: true } })).map((m) => m.userId));
+    const mine = grants.filter((g) => members.has(g.userId));
+    if (mine.length !== new Set(body.ids).size) throw notFound();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.grant.deleteMany({ where: { id: { in: mine.map((g) => g.id) } } });
+      for (const userId of new Set(mine.map((g) => g.userId))) await tx.user.update({ where: { id: userId }, data: { permVersion: { increment: 1 } } });
+      for (const g of mine) {
+        await this.audit.append({ actorId: me, action: "permission.revoke", resource: `user:${g.userId}`, outcome: "success", ip: req.ip, detail: { permission: g.permission, effect: g.effect, bulk: true } }, tx);
+      }
+    });
+    return { removed: mine.length };
   }
 
   @Delete("grants/:id")

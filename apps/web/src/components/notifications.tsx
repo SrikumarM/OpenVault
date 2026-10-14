@@ -3,6 +3,7 @@
 import { Bell, BellRing } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { When } from "./time-zone";
 
 interface Note {
   id: string;
@@ -91,7 +92,9 @@ export function NotificationBell() {
             {notes.map((n) => (
               <p key={n.id} className={`rounded-lg px-2.5 py-2 ${n.read ? "text-muted" : "bg-brand-soft font-medium"}`}>
                 {TEXT[n.kind] ?? n.kind}
-                <span className="block text-xs font-normal text-muted">{new Date(n.createdAt).toLocaleString()}</span>
+                <span className="block text-xs font-normal text-muted">
+                  <When at={n.createdAt} />
+                </span>
               </p>
             ))}
           </div>

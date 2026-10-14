@@ -3,6 +3,7 @@ import type { INestApplication } from "@nestjs/common";
 import { hash } from "@node-rs/argon2";
 import request from "supertest";
 import { PrismaService } from "../src/common/prisma.service";
+import { SettingsService } from "../src/settings/settings.service";
 import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
 
 interface Login {
@@ -114,13 +115,13 @@ describe("sessions, idle timeout and the auto-lock policy", () => {
 
   it("anyone can read the auto-lock limit, only an administrator who just confirmed can change it", async () => {
     const admin = await login("admin");
-    expect((await as(admin).get("/policy").expect(200)).body).toEqual({ maxIdleLockMinutes: null });
+    expect((await as(admin).get("/policy").expect(200)).body).toEqual({ maxIdleLockMinutes: null, backgroundLockMinutes: null });
 
     // an ordinary account (no organization role) cannot change it
     const mk = keyMaterial("member@example.com");
     await prisma.user.create({ data: { email: mk.email, status: "ACTIVE", authHash: await hash(mk.authKey) } });
     const member = await login("member", mk);
-    expect((await as(member).get("/policy").expect(200)).body).toEqual({ maxIdleLockMinutes: null });
+    expect((await as(member).get("/policy").expect(200)).body).toEqual({ maxIdleLockMinutes: null, backgroundLockMinutes: null });
     const denied = await as(member).send("put", "/settings/security").send({ maxIdleLockMinutes: 15 });
     expect([403, 404]).toContain(denied.status);
 
@@ -130,10 +131,14 @@ describe("sessions, idle timeout and the auto-lock policy", () => {
     await as(admin).send("put", "/settings/security").send({ maxIdleLockMinutes: 0 }).expect(400);
     await as(admin).send("put", "/settings/security").send({ maxIdleLockMinutes: 99999 }).expect(400);
     await as(admin).send("put", "/settings/security").send({ maxIdleLockMinutes: 15 }).expect(200);
-    expect((await as(member).get("/policy").expect(200)).body).toEqual({ maxIdleLockMinutes: 15 });
+    expect((await as(member).get("/policy").expect(200)).body).toEqual({ maxIdleLockMinutes: 15, backgroundLockMinutes: null });
     expect((await prisma.auditEvent.findFirst({ where: { action: "settings.security.update" } }))?.detail).toMatchObject({ maxIdleLockMinutes: 15 });
 
     await as(admin).send("put", "/settings/security").send({ maxIdleLockMinutes: null }).expect(200);
-    expect((await as(member).get("/policy").expect(200)).body).toEqual({ maxIdleLockMinutes: null });
+    expect((await as(member).get("/policy").expect(200)).body).toEqual({ maxIdleLockMinutes: null, backgroundLockMinutes: null });
+    // the organization's background lock applies to everyone (ADR-015)
+    await prisma.instanceSettings.update({ where: { id: 1 }, data: { settings: { "security.background_lock_minutes": 10 } } });
+    app.get(SettingsService).invalidate();
+    expect((await as(member).get("/policy").expect(200)).body).toEqual({ maxIdleLockMinutes: null, backgroundLockMinutes: 10 });
   });
 });

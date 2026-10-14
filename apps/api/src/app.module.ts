@@ -18,6 +18,8 @@ import { ShareRulesController } from "./vault/share-rules.controller";
 import { UsersController } from "./admin/users.controller";
 import { OriginGuard, SessionGuard } from "./auth/guards";
 import { SessionService } from "./auth/session.service";
+import { SignInLimits } from "./auth/sign-in-limits";
+import { TrustedBrowsers } from "./auth/trusted-browsers";
 import { SessionsController } from "./auth/sessions.controller";
 import { APP_CONFIG, loadConfig } from "./common/config";
 import { PrismaService } from "./common/prisma.service";
@@ -41,13 +43,19 @@ import { TransferController } from "./vault/transfer.controller";
 import { VaultsController } from "./vault/vaults.controller";
 import { RegistrationController } from "./registration/registration.controller";
 import { SetupController } from "./setup/setup.controller";
+import { SettingsController } from "./settings/settings.controller";
+import { SettingsService } from "./settings/settings.service";
+import { IpAllowlistGuard } from "./common/ip-allowlist.guard";
 
 @Module({
-  controllers: [UsersController, AccountController, OverviewController, IconsController, ShareRulesController, HealthController, AuthzController, AuditController, SetupController, AuthController, MfaController, PasskeysController, EscrowController, SessionsController, RolesController, MeController, VaultsController, ItemsController, HistoryController, TemplatesController, AttachmentsController, NotificationsController, SharingController, ScopesController, TransferController, RegistrationController],
+  controllers: [UsersController, AccountController, OverviewController, IconsController, ShareRulesController, HealthController, AuthzController, AuditController, SetupController, AuthController, MfaController, PasskeysController, EscrowController, SessionsController, RolesController, MeController, VaultsController, ItemsController, HistoryController, TemplatesController, AttachmentsController, NotificationsController, SharingController, ScopesController, TransferController, RegistrationController, SettingsController],
   providers: [
     { provide: APP_CONFIG, useFactory: () => loadConfig() },
+    // the address allowlist first, so a refused network learns nothing else
+    { provide: APP_GUARD, useClass: IpAllowlistGuard },
     { provide: APP_GUARD, useClass: OriginGuard },
     PrismaService,
+    SettingsService,
     ScopeService,
     RedisService,
     AuditService,
@@ -61,6 +69,8 @@ import { SetupController } from "./setup/setup.controller";
     FirstSignInService,
     AccessService,
     SessionService,
+    SignInLimits,
+    TrustedBrowsers,
     SessionGuard,
   ],
 })

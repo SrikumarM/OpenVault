@@ -30,13 +30,14 @@ const action = (parent: string, name: string, label: string, permission: string,
 });
 
 export const RESOURCE_TREE: ResourceDef[] = [
-  { key: "overview", type: "MENU", label: "Overview", route: "/dashboard", icon: "LayoutDashboard", permission: "dashboard.view" },
-  // Organization figures (people, who is online, two-step coverage…) next to your own: for those who may see the people.
-  action("overview", "org_stats", "See organization figures", "member.read", "ORG", "VIEW"),
+  { key: "overview", type: "MENU", label: "Overview", route: "/dashboard", icon: "LayoutDashboard", permission: "dashboard.view.own" },
+  // Organization figures (people, who is online, two-step coverage…) next to your own (ADR-016).
+  action("overview", "org_stats", "See organization figures", "dashboard.view.org", "ORG", "VIEW"),
 
   // "Vaults" is the list of your vaults in the sidebar (and the page that manages them); "Vault" is the open one, whose
   // tabs and actions depend on what you may do in it. The sidebar shows the vault list in place of both.
   { key: "vaults", type: "MENU", label: "Vaults", route: "/vaults", icon: "Vault", permission: "vault.menu.view" },
+  action("vaults", "create", "Create vaults", "vault.create", "ORG"),
   { key: "vault", type: "MENU", label: "Vault", route: "/vault", icon: "Vault", permission: "vault.menu.view", scope: "VAULT" },
   { key: "vault.items", parent: "vault", type: "TAB", label: "Logins", permission: "item.read", scope: "VAULT" },
   action("vault.items", "create", "Create items", "item.create"),
@@ -61,13 +62,14 @@ export const RESOURCE_TREE: ResourceDef[] = [
   action("templates", "import", "Import templates from a file", "templates.import", "ORG"),
 
   { key: "sharing", type: "MENU", label: "Sharing", icon: "Share2" },
-  { key: "sharing.with_me", parent: "sharing", type: "SUBMENU", label: "Shared with me", route: "/sharing", icon: "Inbox", permission: "dashboard.view" },
-  { key: "sharing.by_me", parent: "sharing", type: "SUBMENU", label: "Shared by me", route: "/sharing/by-me", icon: "Send", permission: "dashboard.view" },
+  // The menu only: what is shared is decided by each share (ADR-016). A deny on sharing.menu.view hides both pages.
+  { key: "sharing.with_me", parent: "sharing", type: "SUBMENU", label: "Shared with me", route: "/sharing", icon: "Inbox", permission: "sharing.menu.view" },
+  { key: "sharing.by_me", parent: "sharing", type: "SUBMENU", label: "Shared by me", route: "/sharing/by-me", icon: "Send", permission: "sharing.menu.view" },
 
   { key: "transfer", type: "MENU", label: "Import/Export", route: "/transfer", icon: "ArrowLeftRight", permission: "import.menu.view" },
 
   { key: "tools", type: "MENU", label: "Tools", icon: "Wrench" },
-  { key: "tools.generator", parent: "tools", type: "SUBMENU", label: "Generator", route: "/generator", icon: "Dices", permission: "dashboard.view" },
+  { key: "tools.generator", parent: "tools", type: "SUBMENU", label: "Generator", route: "/generator", icon: "Dices", permission: "generator.menu.view" },
 
   { key: "admin", type: "MENU", label: "Administration", icon: "ShieldCheck" },
   { key: "admin.audit", parent: "admin", type: "SUBMENU", label: "Audit", route: "/audit", icon: "History", permission: "logs.menu.view" },
@@ -78,6 +80,8 @@ export const RESOURCE_TREE: ResourceDef[] = [
   action("admin.users", "reset_mfa", "Reset two-step verification", "member.reset_mfa", "ORG"),
   action("admin.users", "reset_passkeys", "Remove passkeys", "member.reset_passkeys", "ORG"),
   action("admin.users", "revoke_sessions", "Sign people out", "member.revoke_sessions", "ORG"),
+  action("admin.users", "unlock_sign_in", "End a sign-in lock after too many wrong passwords", "member.revoke_sessions", "ORG"),
+  action("admin.users", "reset_password", "Reset someone's password through recovery escrow (a new Recovery Key)", "escrow.recover_member", "ORG"),
   action("admin.users", "suspend", "Suspend and reactivate", "member.suspend", "ORG"),
   action("admin.users", "remove", "Remove users", "member.remove", "ORG"),
   // A person's own rules on top of their roles (an extra allow, or a deny that always wins), shown in their panel with
@@ -93,6 +97,19 @@ export const RESOURCE_TREE: ResourceDef[] = [
 
   { key: "settings", type: "MENU", label: "Settings", route: "/settings", icon: "Settings", permission: "settings.menu.view" },
   action("settings", "icons", "Manage the organization's icons", "org_icon.manage", "ORG"),
+  // One per section of the Settings list (ADR-011); a section shows when the person may change something in it.
+  action("settings", "organization", "Change time zone, date format, locale and clipboard clearing", "organization.update", "ORG"),
+  action("settings", "registration", "Choose how people can join", "settings.registration.manage", "ORG"),
+  action("settings", "escrow", "Turn the organization's recovery escrow on or off", "escrow.manage", "ORG"),
+  action("settings", "branding", "Change the name, logo, theme, font and density", "settings.branding.manage", "ORG"),
+  action("settings", "security", "Change password length, sign-in limits, allowed origins and addresses", "security.manage", "ORG"),
+  action("settings", "retention", "Change how long logs, history, the recycle bin and sessions are kept", "logs.manage_retention", "ORG"),
+  // Seeing a section without changing it (ADR-018): the section shows with either its "see" or its "change" permission.
+  action("settings", "view_organization", "See the Organization section", "settings.organization.view", "ORG", "VIEW"),
+  action("settings", "view_branding", "See the Branding and display section", "settings.branding.view", "ORG", "VIEW"),
+  action("settings", "view_security", "See the Security section", "settings.security.view", "ORG", "VIEW"),
+  action("settings", "view_retention", "See the Data retention section", "settings.retention.view", "ORG", "VIEW"),
+  action("settings", "view_icons", "See the Icons section", "settings.icons.view", "ORG", "VIEW"),
 
   // Your own account (own scope): everyone has the page; what it lets you change follows the self-service permissions,
   // which an organization can take out of the Member role. Each action's counterpart on other people is under admin.users.

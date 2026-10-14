@@ -38,7 +38,7 @@ export function parseTemplateFile(text: string): { templates: TemplateDef[]; rej
     throw new Error("This is not a template file (it is not JSON).");
   }
   const file = raw as Partial<TemplateFile>;
-  if (!file || file.format !== "open-vault-templates" || file.version !== 1 || !Array.isArray(file.templates)) throw new Error("This is not a template file exported from Open Vault.");
+  if (!file || file.format !== "open-vault-templates" || file.version !== 1 || !Array.isArray(file.templates)) throw new Error("This is not a template file exported from this app.");
   if (file.templates.length > MAX_TEMPLATES_PER_FILE) throw new Error(`A file can hold at most ${MAX_TEMPLATES_PER_FILE} templates.`);
   const templates: TemplateDef[] = [];
   const rejected: { name: string; reason: string }[] = [];

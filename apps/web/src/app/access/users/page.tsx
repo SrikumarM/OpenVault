@@ -10,7 +10,10 @@ import {
   LogOut,
   MailPlus,
   RotateCcw,
-  Search,
+  Lock,
+  LockOpen,
+  MonitorX,
+  Radio,
   ShieldCheck,
   ShieldOff,
   Trash2,
@@ -25,7 +28,8 @@ import { AppShell } from "@/components/app-shell";
 import { useDialogs } from "@/components/dialogs";
 import { MenuButton } from "@/components/menu-button";
 import { Modal } from "@/components/modal";
-import { Badge, Button, EmptyState, ErrorText, PageHeader, Spinner, TabStrip, inputClass } from "@/components/ui";
+import { SectionLayout } from "@/components/section-list";
+import { Badge, Button, EmptyState, ErrorText, PageHeader, Spinner } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { AuthenticatorRow, OthersSecurityRows, PasskeysRow, SecretsRows, SessionsRow } from "@/components/account-security";
 import { TemporaryPasswordDialog } from "@/components/temporary-password";
@@ -34,6 +38,9 @@ import { useSession } from "@/lib/session";
 import { CANCELLED, useStepUp } from "@/lib/step-up";
 import { AddUserDialog, type Added } from "./add-user";
 import { PermissionsSection } from "./permissions";
+import { ResetPasswordDialog } from "./reset-password";
+import { SessionsDialog } from "./sessions-dialog";
+import { formatDate, formatWith } from "@/lib/format";
 
 type Status = "ACTIVE" | "PENDING_ACTIVATION" | "SUSPENDED";
 interface User {
@@ -47,6 +54,13 @@ interface User {
   mfa: { totp: boolean; backupCodesLeft: number; passkeys: number };
   sessions: number;
   lastSignInAt: string | null;
+  /** When their most recently used session was last used, and from which address. */
+  lastSeenAt: string | null;
+  lastIp: string | null;
+  /** Used the app in the last few minutes. */
+  online: boolean;
+  /** Seconds left of a sign-in lock after too many wrong passwords (Settings → Security), or 0. */
+  signInLockedFor: number;
   vaults: number;
   escrowEnrolled: boolean;
   activationExpiresAt: string | null;
@@ -72,9 +86,22 @@ function ago(iso: string | null): string {
   if (a < 3600) return rel.format(Math.round(d / 60), "minute");
   if (a < 86_400) return rel.format(Math.round(d / 3600), "hour");
   if (a < 30 * 86_400) return rel.format(Math.round(d / 86_400), "day");
-  return new Date(iso).toLocaleDateString();
+  return formatDate(iso);
 }
-const dateFmt = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+/** "Active now", or how long ago. */
+const activeAgo = (iso: string | null) => (iso && Date.now() - new Date(iso).getTime() < 90_000 ? "Active now" : ago(iso));
+
+/** The lists down the left of the page, each with how many are in it. */
+type Filter = "all" | "online" | "active" | "pending" | "suspended";
+const FILTERS: Record<Filter, { label: string; icon: typeof UsersIcon; test: (u: User) => boolean }> = {
+  all: { label: "All", icon: UsersIcon, test: () => true },
+  online: { label: "Online", icon: Radio, test: (u) => u.online },
+  active: { label: "Active", icon: UserCheck, test: (u) => u.status === "ACTIVE" },
+  pending: { label: "Not joined", icon: MailPlus, test: (u) => u.status === "PENDING_ACTIVATION" },
+  suspended: { label: "Suspended", icon: Ban, test: (u) => u.status === "SUSPENDED" },
+};
+
+const dateFmt = (iso: string) => formatWith(iso, { year: "numeric", month: "short", day: "numeric" });
 
 const STATUS: Record<Status, { label: string; dot: string }> = {
   ACTIVE: { label: "Active", dot: "bg-ok" },
@@ -147,7 +174,14 @@ export default function UsersPage() {
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
-  const [filter, setFilter] = useState<"all" | "active" | "pending" | "suspended">("all");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [sessionsOf, setSessionsOf] = useState<User | null>(null);
+  const [resetOf, setResetOf] = useState<User | null>(null);
+  // A link can ask for a list (?show=online, from the dashboard's figures).
+  useEffect(() => {
+    const show = new URLSearchParams(window.location.search).get("show");
+    if (show && show in FILTERS) setFilter(show as Filter);
+  }, []);
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [link, setLink] = useState<{ email: string; token: string; kind: "activation" | "invite"; roles?: string[] } | null>(null);
@@ -157,6 +191,8 @@ export default function UsersPage() {
     mfa: useCan("admin.users.action.reset_mfa"),
     passkeys: useCan("admin.users.action.reset_passkeys"),
     sessions: useCan("admin.users.action.revoke_sessions"),
+    unlock: useCan("admin.users.action.unlock_sign_in"),
+    resetPassword: useCan("admin.users.action.reset_password"),
     suspend: useCan("admin.users.action.suspend"),
     remove: useCan("admin.users.action.remove"),
     roles: useCan("admin.roles.action.assign"),
@@ -186,6 +222,12 @@ export default function UsersPage() {
   useEffect(() => {
     if (status === "unlocked") void load();
   }, [status, load]);
+  // Who is online changes by the minute: keep that list fresh while it is shown.
+  useEffect(() => {
+    if (status !== "unlocked" || filter !== "online") return;
+    const t = setInterval(() => void load(), 30_000);
+    return () => clearInterval(t);
+  }, [status, filter, load]);
 
   /**
    * Asks "are you sure?" (with the account password in the same dialog when it is due), runs the action and reloads.
@@ -211,11 +253,12 @@ export default function UsersPage() {
     () =>
       (users ?? [])
         .filter((u) => !needle || u.email.toLowerCase().includes(needle) || u.roles.some((r) => r.name.toLowerCase().includes(needle)))
-        .filter((u) => filter === "all" || (filter === "active" ? u.status === "ACTIVE" : filter === "pending" ? u.status === "PENDING_ACTIVATION" : u.status === "SUSPENDED")),
+        .filter(FILTERS[filter].test),
     [users, needle, filter],
   );
   if (status !== "unlocked") return null;
   const selected = users?.find((u) => u.userId === open) ?? null;
+  const online = filter === "online";
   const count = (s: Status) => (users ?? []).filter((u) => u.status === s).length;
   const noMfa = (users ?? []).filter((u) => u.status === "ACTIVE" && !u.mfa.totp && !u.mfa.passkeys).length;
 
@@ -258,31 +301,21 @@ export default function UsersPage() {
             ))}
           </section>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <TabStrip
-              label="Show"
-              value={filter}
-              onChange={setFilter}
-              tabs={
-                [
-                  ["all", "All", UsersIcon],
-                  ["active", "Active", UserCheck],
-                  ["pending", "Not joined", MailPlus],
-                  ["suspended", "Suspended", Ban],
-                ] as const
-              }
-            />
-            <div className="relative min-w-56 flex-1 sm:max-w-xs">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" aria-hidden />
-              <input aria-label="Search users" placeholder="Search by email or role" value={q} onChange={(e) => setQ(e.target.value)} className={inputClass + " pl-9"} />
-            </div>
-          </div>
-
+          <SectionLayout
+            label="Show"
+            items={(Object.keys(FILTERS) as Filter[]).map((k) => ({ key: k, label: FILTERS[k].label, icon: FILTERS[k].icon, count: users.filter(FILTERS[k].test).length }))}
+            value={filter}
+            onChange={setFilter}
+            search={{ value: q, onChange: setQ, placeholder: "Search by email or role" }}
+          >
+          {filter === "online" && (
+            <p className="text-sm text-muted">People who used the app in the last few minutes, with where they were last seen from. The list refreshes every 30 seconds.</p>
+          )}
           <section aria-label="Users" className="surface overflow-hidden">
             {shown.length === 0 ? (
               <div className="p-6">
-                <EmptyState icon={UsersIcon} title="Nobody matches">
-                  Try another search or filter.
+                <EmptyState icon={filter === "online" ? Radio : UsersIcon} title={filter === "online" && !needle ? "Nobody is online" : "Nobody matches"}>
+                  {filter === "online" && !needle ? "Nobody has used the app in the last few minutes." : "Try another search or list."}
                 </EmptyState>
               </div>
             ) : (
@@ -299,12 +332,28 @@ export default function UsersPage() {
                       <th scope="col" className="px-3 py-3 font-semibold">
                         Roles
                       </th>
-                      <th scope="col" className="px-3 py-3 font-semibold">
-                        Two-step
-                      </th>
-                      <th scope="col" className="px-3 py-3 font-semibold">
-                        Last sign-in
-                      </th>
+                      {online ? (
+                        <>
+                          <th scope="col" className="px-3 py-3 font-semibold">
+                            Last active
+                          </th>
+                          <th scope="col" className="px-3 py-3 font-semibold">
+                            Sessions
+                          </th>
+                          <th scope="col" className="px-3 py-3 font-semibold">
+                            Address
+                          </th>
+                        </>
+                      ) : (
+                        <>
+                          <th scope="col" className="px-3 py-3 font-semibold">
+                            Two-step
+                          </th>
+                          <th scope="col" className="px-3 py-3 font-semibold">
+                            Last sign-in
+                          </th>
+                        </>
+                      )}
                       <th scope="col" className="px-5 py-3">
                         <span className="sr-only">Actions</span>
                       </th>
@@ -330,24 +379,49 @@ export default function UsersPage() {
                           </span>
                         </td>
                         <td className="px-3 py-3">
-                          <StatusPill status={u.status} />
+                          <span className="flex flex-col items-start gap-1">
+                            <StatusPill status={u.status} />
+                            {u.signInLockedFor > 0 && (
+                              <span title="Too many wrong passwords" className="inline-flex items-center gap-1 text-xs font-semibold text-danger">
+                                <Lock className="h-3 w-3" aria-hidden /> Sign-in locked, {Math.ceil(u.signInLockedFor / 60)} min left
+                              </span>
+                            )}
+                          </span>
                         </td>
                         <td className="px-3 py-3">
                           <span className="flex flex-wrap gap-1">
                             {u.owner ? <span className="text-muted">Everything</span> : u.roles.length ? u.roles.map((r) => <Badge key={r.id} tone="info">{r.name}</Badge>) : <span className="text-muted">Member</span>}
                           </span>
                         </td>
-                        <td className="px-3 py-3">
-                          <TwoStep u={u} />
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-3 text-muted">{u.status === "PENDING_ACTIVATION" ? "–" : ago(u.lastSignInAt)}</td>
+                        {online ? (
+                          <>
+                            <td className="whitespace-nowrap px-3 py-3">
+                              <span className="inline-flex items-center gap-2">
+                                <span aria-hidden className="h-2 w-2 rounded-full bg-ok" />
+                                {activeAgo(u.lastSeenAt)}
+                              </span>
+                            </td>
+                            <td className="px-3 py-3 tabular-nums">{u.sessions}</td>
+                            <td className="px-3 py-3 font-mono text-xs text-muted">{u.lastIp ?? "–"}</td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="px-3 py-3">
+                              <TwoStep u={u} />
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-3 text-muted">{u.status === "PENDING_ACTIVATION" ? "–" : ago(u.lastSignInAt)}</td>
+                          </>
+                        )}
                         <td className="px-5 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                           <MenuButton
                             label={`Actions for ${u.email}`}
                             items={[
                               { label: "Details", icon: UsersIcon, onSelect: () => setOpen(u.userId) },
                               ...(u.you ? [{ label: "Your account", icon: KeyRound, onSelect: () => router.push("/account") }] : []),
+                              ...(!u.you && can.unlock && u.signInLockedFor > 0 ? [{ label: "Unlock sign-in", icon: LockOpen, onSelect: () => void unlock(u) }] : []),
+                              ...(!u.you && can.sessions && u.sessions ? [{ label: "End a session…", icon: MonitorX, onSelect: () => setSessionsOf(u) }] : []),
                               ...(!u.you && can.sessions && u.sessions ? [{ label: "Sign out everywhere", icon: LogOut, onSelect: () => void signOut(u) }] : []),
+                              ...(!u.you && can.resetPassword && u.status !== "PENDING_ACTIVATION" ? [{ label: "Reset password…", icon: KeyRound, onSelect: () => setResetOf(u) }] : []),
                               ...(!u.you && can.mfa && u.mfa.totp ? [{ label: "Reset two-step verification", icon: RotateCcw, onSelect: () => void resetMfa(u) }] : []),
                               ...(!u.you && !u.owner && can.suspend ? [u.status === "SUSPENDED" ? { label: "Reactivate", icon: UserCheck, onSelect: () => void reactivate(u) } : { label: "Suspend", icon: Ban, danger: true, onSelect: () => void suspend(u) }] : []),
                             ]}
@@ -361,7 +435,7 @@ export default function UsersPage() {
             )}
           </section>
 
-          {invitations.length > 0 && (
+          {invitations.length > 0 && (filter === "all" || filter === "pending") && (
             <section aria-label="Open invitations" className="surface overflow-hidden">
               <h2 className="border-b border-line px-5 py-3 text-[15px] font-bold">Open invitations</h2>
               <ul className="divide-y divide-line">
@@ -414,6 +488,9 @@ export default function UsersPage() {
               </ul>
             </section>
           )}
+          </SectionLayout>
+          {sessionsOf && <SessionsDialog person={sessionsOf} onClose={() => setSessionsOf(null)} onChanged={load} />}
+          {resetOf && <ResetPasswordDialog person={resetOf} onClose={() => setResetOf(null)} />}
         </>
       )}
 
@@ -440,6 +517,16 @@ export default function UsersPage() {
       )}
     </AppShell>
   );
+
+  function unlock(u: User) {
+    return act({
+      title: `Unlock sign-in for ${u.email}?`,
+      message: "They can try their password again now, instead of waiting for the lock to end. The count of wrong passwords starts again.",
+      confirmLabel: "Unlock",
+      run: () => api("POST", `/admin/users/${u.userId}/unlock-sign-in`),
+      done: `${u.email} can sign in again.`,
+    });
+  }
 
   function signOut(u: User) {
     return act({ title: `Sign ${u.email} out everywhere?`, message: "Every session ends now; they can sign in again.", confirmLabel: "Sign out everywhere", run: () => api("POST", `/admin/users/${u.userId}/sessions/revoke`), done: `${u.email} was signed out everywhere.` });
@@ -512,12 +599,13 @@ function UserPanel({
   onRolesChanged,
 }: {
   u: User;
-  can: Record<"invite" | "mfa" | "passkeys" | "sessions" | "suspend" | "remove" | "roles" | "rulesRead" | "rulesAdd" | "rulesRemove", boolean>;
+  can: Record<"invite" | "mfa" | "passkeys" | "sessions" | "suspend" | "remove" | "roles" | "rulesRead" | "rulesAdd" | "rulesRemove" | "resetPassword", boolean>;
   onClose: () => void;
   actions: Record<"signOut" | "resetMfa" | "resetPasskeys" | "suspend" | "reactivate" | "remove" | "renewActivation", (u: User) => Promise<unknown> | void>;
   onRolesChanged: () => Promise<void>;
 }) {
   const [resetting, setResetting] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
 
   const row = (label: string, value: ReactNode) => (
     <div className="flex items-center justify-between gap-3 py-2 text-sm">
@@ -624,16 +712,16 @@ function UserPanel({
                 </span>
               </p>
               {u.escrowEnrolled ? (
-                <p>
-                  They joined recovery escrow, so an owner can{" "}
-                  <Link href="/settings?tab=organization" className="font-semibold text-brand hover:underline">
-                    issue them a new Recovery Key in Settings → Organization
-                  </Link>{" "}
-                  with the organization&apos;s Escrow Key.
-                </p>
+                <p>They joined recovery escrow, so their password can be reset here with the organization&apos;s Escrow Key: they get a new Recovery Key and keep their data.</p>
               ) : (
                 <p className="text-muted">They have not joined recovery escrow, so a lost Recovery Key cannot be replaced.</p>
               )}
+              {can.resetPassword && (
+                <Button size="sm" variant="ghost" icon={KeyRound} onClick={() => setResettingPassword(true)}>
+                  Reset password
+                </Button>
+              )}
+              {resettingPassword && <ResetPasswordDialog person={u} onClose={() => setResettingPassword(false)} />}
             </div>,
           )}
 

@@ -2,6 +2,7 @@ import { clsx } from "clsx";
 import { AlertTriangle, CheckCircle2, Info, Loader2, XCircle, type LucideIcon } from "lucide-react";
 import { AuthLayout } from "./auth-layout";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from "react";
+import { currentBranding } from "@/lib/branding";
 
 /**
  * Filled fields: a soft well that turns into a white field with a green ring when focused. No boxed borders at rest,
@@ -28,7 +29,7 @@ export function Button({
       {...p}
       disabled={disabled || loading}
       className={clsx(
-        "inline-flex select-none items-center justify-center gap-1.5 rounded-xl font-semibold transition duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50",
+        "inline-flex shrink-0 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-xl font-semibold transition duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50",
         size === "md" ? "h-10 px-4 text-sm" : "h-8 px-3 text-xs",
         variant === "primary" && "bg-brand text-on-brand shadow-[inset_0_1px_0_rgb(255_255_255/0.18),0_1px_2px_rgb(var(--shadow)/0.12)] hover:bg-brand-2",
         variant === "soft" && "bg-brand-soft text-brand hover:bg-brand/15",
@@ -173,7 +174,7 @@ const badgeTones = {
 } as const;
 
 export const Badge = ({ tone = "neutral", children }: { tone?: keyof typeof badgeTones; children: ReactNode }) => (
-  <span className={clsx("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-semibold", badgeTones[tone])}>{children}</span>
+  <span className={clsx("inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11.5px] font-semibold", badgeTones[tone])}>{children}</span>
 );
 
 // Quiet, distinguishable tints (not a rainbow): the letter carries the identity, the tone only separates neighbours.
@@ -205,11 +206,11 @@ export const Spinner = ({ className }: { className?: string }) => <Loader2 class
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-4 pb-1">
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1 basis-[22rem]">
         <h1 className="text-[28px] font-extrabold leading-tight">{title}</h1>
         {subtitle && <p className="mt-1 max-w-2xl text-sm text-muted">{subtitle}</p>}
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }
@@ -268,9 +269,13 @@ export function StatCard({ label, value, detail, icon: Icon, tone = "brand" }: {
 /** Page frame for the screens shown before sign-in. */
 export const Centered = ({ children }: { children: ReactNode }) => <AuthLayout>{children}</AuthLayout>;
 
-/** Clears the clipboard after a delay, but only if it still holds what we copied. */
-export async function copySecret(text: string, clearAfterMs = 30_000): Promise<void> {
+/**
+ * Copies a secret and clears the clipboard after the organization's delay (Settings → Organization; 0 = never), but
+ * only if it still holds what we copied.
+ */
+export async function copySecret(text: string, clearAfterMs = currentBranding().clipboardSeconds * 1000): Promise<void> {
   await navigator.clipboard.writeText(text);
+  if (clearAfterMs <= 0) return;
   setTimeout(async () => {
     try {
       if ((await navigator.clipboard.readText()) === text) await navigator.clipboard.writeText("");
@@ -278,4 +283,10 @@ export async function copySecret(text: string, clearAfterMs = 30_000): Promise<v
       /* permission denied: nothing more we can do */
     }
   }, clearAfterMs);
+}
+
+/** "The clipboard is cleared in 30 seconds." or "" when the organization does not clear it. */
+export function clipboardNote(): string {
+  const s = currentBranding().clipboardSeconds;
+  return s > 0 ? `The clipboard is cleared in ${s} seconds.` : "";
 }

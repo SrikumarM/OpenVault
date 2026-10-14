@@ -46,8 +46,13 @@ export class AuditController {
 
   private async rows(q: AuditQuery | AuditExportQuery) {
     const where = await this.where(q);
-    if (!where) return { events: [], hasMore: false };
-    const rows = await this.prisma.auditEvent.findMany({ where, orderBy: { seq: q.order }, take: q.limit + 1 });
+    const pageNo = "page" in q ? q.page : undefined;
+    if (!where) return { events: [], hasMore: false, ...(pageNo ? { total: 0, page: 1, pages: 1 } : {}) };
+    // A page number counts what matches, so the viewer can say "51–100 of 1,234" and jump to a page.
+    const total = pageNo ? await this.prisma.auditEvent.count({ where }) : 0;
+    const pages = Math.max(1, Math.ceil(total / q.limit));
+    const at = pageNo ? Math.min(pageNo, pages) : 0;
+    const rows = await this.prisma.auditEvent.findMany({ where, orderBy: { seq: q.order }, take: q.limit + 1, ...(at ? { skip: (at - 1) * q.limit } : {}) });
     const page = rows.slice(0, q.limit);
     // People are named by email: who did it, and who it was about.
     const people = new Set(page.map((r) => r.actorId).filter((x): x is string => !!x));
@@ -59,14 +64,19 @@ export class AuditController {
         seq: r.seq.toString(),
         at: r.at.toISOString(),
         actor: r.actorId ? (email.get(r.actorId) ?? r.actorId) : null,
+        actorId: r.actorId,
         action: r.action,
         resource: r.resource,
         resourceLabel: r.resource?.startsWith("user:") ? (email.get(r.resource.slice(5)) ?? null) : null,
         outcome: r.outcome,
         ip: r.ip,
         detail: r.detail,
+        // the event's place in the tamper-evident chain, for the expanded view (ADR-016)
+        hash: r.hash,
+        prevHash: r.prevHash,
       })),
       hasMore: rows.length > q.limit,
+      ...(at ? { total, page: at, pages } : {}),
     };
   }
 

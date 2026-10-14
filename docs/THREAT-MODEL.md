@@ -142,3 +142,27 @@ Decision record: [ADR-010](adr/010-everyday-administration.md).
 - **Icon uploads.** Pictures are redrawn in the uploader's browser (dropping any script in an SVG), checked on the server (PNG signature, size, dimensions), served as `image/png` with `nosniff` and `default-src 'none'`, and only shown in `<img>`. Which vault or item uses an icon is encrypted with it.
 - **Sharing rules.** The conditions are encrypted with a key only the creator has. The server sees who a rule is for and which items it shared (as it sees any share). The creator's browser pins each person's key fingerprint and refuses to share with a changed key until the creator checks it, so the server cannot slip in a key of its own. A rule shares nothing on its own: it acts only when its creator presses Sync.
 - **Organization figures.** Counts and online state for people who may already see the people list. Nothing from inside a vault.
+
+## Organization settings, allowed addresses and origins
+
+Decision record: [ADR-011](adr/011-organization-settings-and-branding.md).
+
+- **Public settings.** Name, logo, theme, font, density, formats, clipboard seconds and the minimum password length are readable without signing in (the sign-in page needs them). The allowed origins and addresses are not.
+- **Minimum password length.** It is enforced in the browser only. The server never sees a password, so a modified client could choose a shorter one, as with the other password rules. The strength of the key derivation is still checked on the server.
+- **Allowed addresses.** A request from outside the list is refused before anything else, sign-in included. Things to know:
+  - The client address comes from the proxies the API trusts (`TRUST_PROXY_HOPS`). A wrong number either lets a forged `X-Forwarded-For` through (too many hops) or sees every request as the proxy (too few). Set it to the number of proxies in front of the API.
+  - Saving a list without your own address is refused; `IP_ALLOWLIST_DISABLED=true` is the way back from a lock-out.
+- **Allowed origins.** A listed origin gets CORS answers with credentials and passes the Origin check, so a page there can act for a signed-in person who visits it. That page still needs the CSRF token, which only the app receives at sign-in. List only sites you control.
+- **Logo uploads.** Logos are redrawn in the browser and checked on the server like icons (PNG signature, size, dimensions), and served as `image/png` with `nosniff` and `default-src 'none'`.
+
+## Sign-in protection
+
+Decision record: [ADR-012](adr/012-sign-in-protection.md).
+
+**Per address.** Attempts per minute, then a cooling period.
+
+**Per account.** Wrong passwords within a window, from any address, lock the account for a cooling period.
+
+**Lockout abuse.** Someone who knows an email can lock that person out. Locks are short by default, administrators can unlock, and an organization can turn account locks off (0).
+
+**Shared addresses.** Many people behind one address share its limit.

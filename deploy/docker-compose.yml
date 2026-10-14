@@ -65,6 +65,8 @@ services:
       SETUP_TOKEN: ${SETUP_TOKEN:?set in .env}
       # Requests arrive through the web container, one hop.
       TRUST_PROXY_HOPS: "1"
+      # Emergency switch for the allowed addresses of Settings → Security (set true in .env after a lock-out).
+      IP_ALLOWLIST_DISABLED: ${IP_ALLOWLIST_DISABLED:-false}
       AUDIT_FORWARD_URL: ${AUDIT_FORWARD_URL:-}
       AUDIT_FORWARD_SECRET: ${AUDIT_FORWARD_SECRET:-}
       WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}

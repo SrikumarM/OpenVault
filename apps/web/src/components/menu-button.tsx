@@ -45,13 +45,16 @@ export function MenuButton({
     first?.focus({ preventScroll: true });
     const outside = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
     const away = () => setOpen(false);
+    // The page scrolling moves the button away from the menu, so close it; scrolling inside a long menu (templates)
+    // is just reading it.
+    const scrolled = (e: Event) => !box.current?.contains(e.target as Node) && setOpen(false);
     document.addEventListener("mousedown", outside);
     window.addEventListener("resize", away);
-    document.addEventListener("scroll", away, true);
+    document.addEventListener("scroll", scrolled, true);
     return () => {
       document.removeEventListener("mousedown", outside);
       window.removeEventListener("resize", away);
-      document.removeEventListener("scroll", away, true);
+      document.removeEventListener("scroll", scrolled, true);
     };
   }, [open]);
 
@@ -112,9 +115,12 @@ export function MenuButton({
                 setOpen(false);
                 onSelect();
               }}
+              // One highlighted item at a time: the pointer moves the focus (as in a native menu), so the first item,
+              // focused when the menu opens for the keyboard, is not lit up as well as the one under the mouse.
+              onMouseEnter={(e) => !disabled && e.currentTarget.focus({ preventScroll: true })}
               className={clsx(
-                "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition focus:outline-none disabled:opacity-40",
-                danger ? "text-danger hover:bg-danger-soft focus:bg-danger-soft" : "text-ink hover:bg-brand-soft focus:bg-brand-soft",
+                "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors focus:outline-none disabled:opacity-40",
+                danger ? "text-danger focus:bg-danger-soft" : "text-ink focus:bg-brand-soft",
               )}
             >
               {Icon && <Icon className="h-4 w-4 shrink-0" aria-hidden />}

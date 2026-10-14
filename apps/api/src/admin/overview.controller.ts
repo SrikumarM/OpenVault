@@ -3,13 +3,13 @@ import { AccessService } from "../access/access.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
 import { APP_CONFIG, type AppConfig } from "../common/config";
 import { PrismaService } from "../common/prisma.service";
+import { SettingsService } from "../settings/settings.service";
+import { onlineSince } from "./member-rows";
 
-/** "Online now": the app refreshes its menu every minute and the server notes a session's use at most once a minute. */
-export const ONLINE_WINDOW_MS = 5 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 
 /**
- * The organization in figures, for people who may see the people list: counts only, never anything from a vault.
+ * The organization in figures, for people with `dashboard.view.org` (ADR-016): counts only, never anything from a vault.
  * Sign-in failures are added for those who may read the audit log.
  */
 @Controller("admin")
@@ -19,17 +19,17 @@ export class OverviewController {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly settings: SettingsService,
   ) {}
 
   @Get("overview")
   async overview(@Req() req: AuthedRequest) {
     const me = req.session.userId;
-    const orgId = await this.access.requireOrg(me, "member.read");
+    const orgId = await this.access.requireOrg(me, "dashboard.view.org");
     const now = Date.now();
     const day = new Date(now - DAY_MS);
     // An idle session ends when it is next used, so "signed in" must ignore sessions idle longer than the timeout.
-    const idleMs = this.config.SESSION_IDLE_TIMEOUT_MINUTES * 60_000;
-    const online = new Date(now - (idleMs > 0 ? Math.min(ONLINE_WINDOW_MS, idleMs) : ONLINE_WINDOW_MS));
+    const online = onlineSince(now, await this.settings.get<number>("retention.session_idle_minutes"));
 
     const members = await this.prisma.membership.findMany({
       where: { orgId },

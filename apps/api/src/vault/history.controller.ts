@@ -11,6 +11,7 @@ import { nextSeq } from "./items.controller";
 import { b64, itemDto } from "./mappers";
 import { ScopeService, kidOf, scopeKid } from "./scopes.service";
 import { TrashService } from "./trash.service";
+import { SettingsService } from "../settings/settings.service";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
 const sharedAbove = () => new ConflictException({ code: "SCOPE_MISMATCH", message: "Restore the shared folder it was in first" });
@@ -39,6 +40,7 @@ export class HistoryController {
     private readonly audit: AuditService,
     private readonly trash: TrashService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly settings: SettingsService,
     private readonly scopes: ScopeService,
   ) {}
 
@@ -50,7 +52,7 @@ export class HistoryController {
     if (!item || item.deletedAt) throw notFound();
     await this.access.require(req.session.userId, item.vaultId, "item.history_read", { folderId: item.folderId, itemId: id });
     const rows = await this.prisma.itemVersion.findMany({ where: { itemId: id, reason: "UPDATE" }, orderBy: { revision: "desc" } });
-    return { max: this.config.ITEM_HISTORY_MAX, versions: rows.map(versionDto) };
+    return { max: (await this.settings.get<number>("retention.item_history")), versions: rows.map(versionDto) };
   }
 
   @Delete("items/:id/versions")
@@ -96,7 +98,7 @@ export class HistoryController {
     const users = await this.prisma.user.findMany({ where: { id: { in: [...who] } }, select: { id: true, email: true } });
     const email = new Map(users.map((u) => [u.id, u.email]));
     return {
-      retentionDays: this.config.TRASH_RETENTION_DAYS,
+      retentionDays: (await this.settings.get<number>("retention.trash_days")),
       items: items.flatMap((i) => {
         const v = latest.get(i.id);
         if (!v) return [];

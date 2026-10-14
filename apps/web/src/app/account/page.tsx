@@ -11,6 +11,7 @@ import { Badge, Card, ErrorText, PageHeader } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useCan } from "@/lib/manifest";
 import { useSession } from "@/lib/session";
+import { formatWith } from "@/lib/format";
 
 interface Summary {
   user: {
@@ -27,7 +28,7 @@ interface Summary {
   policy: { mfaRequired: boolean; escrowEnabled: boolean };
 }
 
-const dateFmt = (iso: string) => new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+const dateFmt = (iso: string) => formatWith(iso, { year: "numeric", month: "long", day: "numeric" });
 
 /**
  * Your account: the own-scope half of managing people. Everything you can change about your own sign-in is here, and

@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { evaluate, PERMISSIONS, type Grant, type Result, type Scope } from "@pm/authorization";
 import { PrismaService } from "../common/prisma.service";
-import { BASELINE_ROLE_KEY, roleAssignable } from "../rbac/system-roles";
+import { BASELINE_ROLE_KEY, isContentPermission, isItemCapability, roleAssignable } from "../rbac/system-roles";
 
 const OWNER_PREFIXES = ["vault.", "folder.", "item.", "template.", "custom_field.", "sharing."];
 const OWNER_EXTRA = ["export.execute", "export.encrypted", "export.plaintext"];
@@ -11,12 +11,14 @@ const OWNER_PERMISSIONS = [...PERMISSIONS.keys()].filter(
 
 // Organization owners administer people and settings but are deliberately NOT given access to vault contents.
 const ORG_EXCLUDED_PREFIXES = ["vault.", "folder.", "item.", "template.", "custom_field.", "sharing.", "export."];
-const ORG_OWNER_PERMISSIONS = [...PERMISSIONS.keys()].filter((k) => !ORG_EXCLUDED_PREFIXES.some((p) => k.startsWith(p)));
+// What owners may do with keys (item.*) is theirs too, so they can hand it out in a role; a role still opens no vault (ADR-018).
+const ORG_OWNER_PERMISSIONS = [...PERMISSIONS.keys()].filter((k) => !ORG_EXCLUDED_PREFIXES.some((p) => k.startsWith(p)) || k.startsWith("item."));
 
 /** Actions that need a recent re-authentication (docs/AUTHORIZATION.md section 6). */
 const STEP_UP_PERMISSIONS = [
   "settings.registration.manage",
   "security.manage",
+  "organization.update",
   "role.create",
   "role.update",
   "role.delete",
@@ -91,7 +93,8 @@ export class AccessService {
     if (!isMember) throw new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
     if (vault.kind === "LIBRARY" && contentOnly(permission)) throw vaultKind();
     chain.push({ type: "vault", id: vault.id });
-    if (vault.orgId) chain.push({ type: "organization", id: vault.orgId });
+    const org = vault.orgId ?? (await this.personOrg(userId));
+    if (org) chain.push({ type: "organization", id: org });
 
     const rows = await this.prisma.grant.findMany({ where: { userId, permission } });
     const grants: Grant[] = rows.map((g) => ({
@@ -107,6 +110,11 @@ export class AccessService {
     const decision = evaluate({ permission, chain, grants });
     if (decision.decision !== "ALLOWED") {
       throw new ForbiddenException({ code: "PERMISSION_DENIED", message: "Permission denied" });
+    }
+    // what the person's roles let them do with keys, wherever they hold them (ADR-018)
+    if (isItemCapability(permission)) {
+      const caps = await this.itemCapabilities(userId);
+      if (caps && !caps.has(permission)) throw new ForbiddenException({ code: "PERMISSION_DENIED", message: "Permission denied" });
     }
   }
 
@@ -212,7 +220,8 @@ export class AccessService {
     const rows = await this.prisma.grant.findMany({ where: { userId, permission: { in: permissions } } });
     const implicit = await this.implicitGrants(userId, vault, permissions);
     const chain: Scope[] = [{ type: "vault", id: vault.id }];
-    if (vault.orgId) chain.push({ type: "organization", id: vault.orgId });
+    const org = vault.orgId ?? (await this.personOrg(userId));
+    if (org) chain.push({ type: "organization", id: org });
     const held = new Set<string>();
     for (const permission of new Set(permissions)) {
       if (vault.kind === "LIBRARY" && contentOnly(permission)) continue;
@@ -221,6 +230,10 @@ export class AccessService {
         .map((g) => ({ id: g.id, permission: g.permission, effect: g.effect, scope: { type: g.scopeType as Scope["type"], id: g.scopeId }, validFrom: g.validFrom, expiresAt: g.expiresAt }));
       grants.push(...implicit.filter((g) => g.permission === permission));
       if (evaluate({ permission, chain, grants }).decision === "ALLOWED") held.add(permission);
+    }
+    if (permissions.some(isItemCapability)) {
+      const caps = await this.itemCapabilities(userId);
+      if (caps) for (const p of [...held]) if (isItemCapability(p) && !caps.has(p)) held.delete(p);
     }
     return held;
   }
@@ -243,6 +256,52 @@ export class AccessService {
     if (vault.ownerId === userId) return allow(OWNER_PERMISSIONS);
     if (!isOrgLibrary(vault)) return [];
     return allow((await this.holdsOrg(userId, "org_template.manage")) ? ORG_LIBRARY_MANAGE : ORG_LIBRARY_READ);
+  }
+
+  /**
+   * What this person's roles let them do with keys (`item.*`), or null for someone in no organization (no roles, no
+   * limit). Owners may do everything; a Deny rule still applies through the normal check (ADR-018).
+   */
+  async itemCapabilities(userId: string): Promise<Set<string> | null> {
+    const membership = await this.prisma.membership.findFirst({ where: { userId, suspendedAt: null } });
+    if (!membership) return null;
+    const all = [...PERMISSIONS.keys()].filter(isItemCapability);
+    if (membership.isOwner) return new Set(all);
+    const rows = await this.prisma.rolePermission.findMany({
+      where: { permission: { in: all }, role: { orgId: membership.orgId, OR: [{ key: BASELINE_ROLE_KEY }, { members: { some: { membershipId: membership.id } } }] } },
+      select: { permission: true },
+    });
+    return new Set(rows.map((r) => r.permission));
+  }
+
+  /**
+   * The organization a person belongs to. Their organization rules (a Deny on `item.create`, say) apply in every vault
+   * they open, including personal vaults, which belong to no organization themselves (ADR-017).
+   */
+  async personOrg(userId: string): Promise<string | null> {
+    return (await this.prisma.membership.findFirst({ where: { userId, suspendedAt: null }, select: { orgId: true } }))?.orgId ?? null;
+  }
+
+  /**
+   * Permissions this person is explicitly denied at the organization, now. For what the server cannot enforce (showing
+   * and copying a password happen in the browser), so the app can at least stop offering it.
+   */
+  async orgDenied(userId: string, permissions: string[]): Promise<Set<string>> {
+    const org = await this.personOrg(userId);
+    if (!org || !permissions.length) return new Set();
+    const now = new Date();
+    const rows = await this.prisma.grant.findMany({
+      where: {
+        userId,
+        effect: "DENY",
+        scopeType: "organization",
+        scopeId: org,
+        permission: { in: permissions },
+        AND: [{ OR: [{ validFrom: null }, { validFrom: { lte: now } }] }, { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }],
+      },
+      select: { permission: true },
+    });
+    return new Set(rows.map((r) => r.permission));
   }
 
   /** Like `requireOrg`, but answers instead of throwing, and ignores the step-up requirement. */
@@ -284,7 +343,8 @@ export class AccessService {
       const vault = await this.prisma.vault.findUnique({ where: { id: vaultId }, select: VAULT_SELECT });
       if (!vault || !(await this.isVaultMember(userId, vault))) return { ...evaluate({ permission, chain: [], grants: [] }), note: "Not a member of this vault: the server answers 404." };
       chain.push({ type: "vault", id: vault.id });
-      if (vault.orgId) chain.push({ type: "organization", id: vault.orgId });
+      const org = vault.orgId ?? (await this.personOrg(userId));
+      if (org) chain.push({ type: "organization", id: org });
       grants.push(...(await this.implicitGrants(userId, vault, [permission])));
     } else {
       const membership = await this.prisma.membership.findFirst({ where: { userId, suspendedAt: null } });
@@ -297,6 +357,16 @@ export class AccessService {
       if (fromRole) grants.push(fromRole);
     }
     const result = evaluate({ permission, chain, grants, policies: { stepUpPermissions: STEP_UP_PERMISSIONS, stepUpWindowSeconds: STEP_UP_WINDOW_SECONDS }, actor: { stepUpAt: null } });
+    // Vault contents are decided in each vault (by owning or sharing it); at the organization only a Deny says anything,
+    // and for keys, whether a role lets the person do it at all (ADR-018).
+    if (isContentPermission(permission) || isItemCapability(permission)) {
+      const caps = isItemCapability(permission) ? await this.itemCapabilities(userId) : null;
+      if (result.decision === "DENIED" && result.trace.matchedDeny.length > 0) note = "Denied in every vault this person opens, their own included: a Deny rule wins over owning or sharing.";
+      else if (caps && !caps.has(permission)) {
+        note = "None of their roles allow this, so they cannot do it in any vault, even their own.";
+        if (result.decision === "ALLOWED") return { ...result, decision: "DENIED", note };
+      } else if (!vaultId) note = caps ? "Their roles allow it; each vault decides where, by owning it or by what was shared." : "Decided in each vault, by owning it or by what was shared. No rule here stops it; a Deny rule would, in every vault.";
+    }
     return note ? { ...result, note } : result;
   }
 }

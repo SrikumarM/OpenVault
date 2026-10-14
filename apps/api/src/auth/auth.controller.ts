@@ -1,5 +1,6 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
+  BadRequestException,
   Body,
   Controller,
   ForbiddenException,
@@ -43,6 +44,8 @@ import {
   type RecoverCompleteRequest,
   type RecoverStartRequest,
   type StepUpRequest,
+  passkeySignInMfaSchema,
+  type PasskeySignInMfaRequest,
 } from "@pm/validation";
 import type { User } from "@prisma/client";
 import type { Request, Response } from "express";
@@ -61,9 +64,13 @@ import { FirstSignInService, live } from "./first-sign-in";
 import { MfaEnrollmentService } from "./mfa-enrollment";
 import { PasskeyService } from "./passkeys";
 import { SESSION_COOKIE, SESSION_TTL_MS, SessionService } from "./session.service";
+import { SettingsService } from "../settings/settings.service";
+import { SignInLimits } from "./sign-in-limits";
+import { TRUST_COOKIE, TrustedBrowsers } from "./trusted-browsers";
 
 const DEFAULT_KDF = { alg: "argon2id", m: 65536, t: 3, p: 1 } as const;
 const b64 = (x: Uint8Array | null): string | null => (x ? Buffer.from(x).toString("base64url") : null);
+const passkeyTicketKey = (ticket: string) => `passkey-mfa:${createHash("sha256").update(ticket).digest("hex")}`;
 const tooMany = () => new HttpException({ code: "RATE_LIMITED", message: "Too many requests" }, 429);
 
 @Controller("auth")
@@ -80,6 +87,9 @@ export class AuthController implements OnModuleInit {
     private readonly enrollment: MfaEnrollmentService,
     private readonly firstSignIn: FirstSignInService,
     private readonly access: AccessService,
+    private readonly settings: SettingsService,
+    private readonly limits: SignInLimits,
+    private readonly trusted: TrustedBrowsers,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -111,12 +121,17 @@ export class AuthController implements OnModuleInit {
   @Post("passkeys/options")
   @HttpCode(200)
   async passkeyOptions(@Body(new ZodPipe(passkeyOptionsSchema)) body: PasskeyOptionsRequest, @Req() req: Request) {
-    const emailKey = createHmac("sha256", this.config.AUDIT_HMAC_KEY).update(body.email).digest("hex").slice(0, 32);
-    if (!(await this.redis.allow(`login:ip:${req.ip}`, 30, 60)) || !(await this.redis.allow(`login:acct:${emailKey}`, 8, 300))) throw tooMany();
+    await this.limits.checkAddress(req.ip);
+    const account = this.limits.accountKey(body.email);
+    await this.limits.checkAccount(account);
     const user = await this.prisma.user.findUnique({ where: { email: body.email } });
     const candidate = user?.status === "ACTIVE" && user.authHash ? user.authHash : this.dummyHash;
     const ok = await verify(candidate, body.authKey);
-    if (!user || !ok || user.status !== "ACTIVE") throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid email or credentials" });
+    if (!user || !ok || user.status !== "ACTIVE") {
+      await this.limits.failed(account, user?.id ?? null, req.ip);
+      throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid email or credentials" });
+    }
+    await this.limits.succeeded(account);
     return this.passkeys.loginOptions(user.id);
   }
 
@@ -127,13 +142,10 @@ export class AuthController implements OnModuleInit {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const emailKey = createHmac("sha256", this.config.AUDIT_HMAC_KEY).update(body.email).digest("hex").slice(0, 32);
-    if (
-      !(await this.redis.allow(`login:ip:${req.ip}`, 30, 60)) ||
-      !(await this.redis.allow(`login:acct:${emailKey}`, 8, 300))
-    ) {
-      throw tooMany();
-    }
+    // Sign-in protection: the address's attempts per minute and cooling period, then the account's lock (ADR-012).
+    await this.limits.checkAddress(req.ip);
+    const account = this.limits.accountKey(body.email);
+    await this.limits.checkAccount(account);
 
     const user = await this.prisma.user.findUnique({ where: { email: body.email } });
     const temp = user?.status === "PENDING_ACTIVATION" ? await this.prisma.temporaryPassword.findUnique({ where: { userId: user.id } }) : null;
@@ -141,6 +153,7 @@ export class AuthController implements OnModuleInit {
     // not signed in yet is checked against its temporary password.
     const candidate = live(temp) ? temp.authHash : (user?.status === "ACTIVE" || user?.status === "SUSPENDED") && user.authHash ? user.authHash : this.dummyHash;
     const ok = await verify(candidate, body.authKey);
+    if (ok && user) await this.limits.succeeded(account);
 
     if (user && ok && live(temp)) {
       // Right temporary password: no session yet. The person's browser creates their keys first (POST /auth/first-sign-in).
@@ -159,11 +172,14 @@ export class AuthController implements OnModuleInit {
     }
     if (!user || !ok || user.status !== "ACTIVE") {
       await this.audit.append({ actorId: user?.id ?? null, action: "auth.login", outcome: "failure", ip: req.ip });
+      if (!ok) await this.limits.failed(account, user?.id ?? null, req.ip);
       throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid email or credentials" });
     }
 
     const hasPasskey = (await this.passkeys.count(user.id)) > 0;
-    if (user.totpEnabledAt || hasPasskey) {
+    // A browser this person trusted after a password and a code before (ADR-014): the password is enough there.
+    const trusted = (user.totpEnabledAt || hasPasskey) && !body.totp && !body.passkey && (await this.trusted.isTrusted(req, user.id));
+    if ((user.totpEnabledAt || hasPasskey) && !trusted) {
       if (!body.totp && !body.passkey) {
         throw new UnauthorizedException({
           code: "MFA_REQUIRED",
@@ -182,7 +198,43 @@ export class AuthController implements OnModuleInit {
       throw new ForbiddenException({ code: "MFA_ENROLLMENT_REQUIRED", message: "Set up two-step verification to continue", details: enroll });
     }
 
-    return this.startSession(user, req, res);
+    return { ...(await this.startSession(user, req, res, trusted ? { trustedBrowser: "yes" } : undefined)), ...(await this.trustOffer(!!(body.totp || body.passkey))) };
+  }
+
+  /** After a sign-in with a second factor: may this browser be trusted, and for how long (the app asks). */
+  private async trustOffer(secondFactorUsed: boolean): Promise<{ trustOffer?: { days: number } }> {
+    if (!secondFactorUsed) return {};
+    const days = await this.trusted.days();
+    return days > 0 ? { trustOffer: { days } } : {};
+  }
+
+  /**
+   * "Trust this browser for N days": right after a sign-in with a second factor (the session is new), the person
+   * chooses to skip the code on this browser from now on. Their password is still asked every time.
+   */
+  @Post("trust-browser")
+  @HttpCode(200)
+  @UseGuards(SessionGuard)
+  async trustBrowser(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
+    const session = await this.prisma.session.findUnique({ where: { id: req.session.id }, select: { createdAt: true } });
+    if (!session || Date.now() - session.createdAt.getTime() > 10 * 60_000) throw new ForbiddenException({ code: "TOO_LATE", message: "Sign in again to trust this browser" });
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: req.session.userId } });
+    if (!user.totpEnabledAt && !(await this.passkeys.count(user.id))) throw new BadRequestException({ code: "NO_SECOND_FACTOR", message: "There is no two-step verification to skip" });
+    const done = await this.trusted.trust(req, res, user.id);
+    if (!done) throw new BadRequestException({ code: "TRUST_OFF", message: "Your organization does not let browsers be trusted" });
+    await this.audit.append({ actorId: user.id, action: "auth.browser_trusted", outcome: "success", ip: req.ip, detail: { until: done.until } });
+    return done;
+  }
+
+  /** Forgets every browser this person trusted: the next sign-in on each asks for the code again. */
+  @Post("trusted-browsers/forget")
+  @HttpCode(200)
+  @UseGuards(SessionGuard)
+  async forgetTrusted(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
+    const removed = await this.trusted.revokeAll(req.session.userId);
+    res.clearCookie(TRUST_COOKIE, { path: "/api" });
+    await this.audit.append({ actorId: req.session.userId, action: "auth.browsers_forgotten", outcome: "success", ip: req.ip, detail: { removed } });
+    return { removed };
   }
 
   /**
@@ -192,7 +244,7 @@ export class AuthController implements OnModuleInit {
   @Post("mfa/enroll")
   @HttpCode(200)
   async enrollAtSignIn(@Body(new ZodPipe(mfaEnrollSchema)) body: MfaEnrollRequest, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    if (!(await this.redis.allow(`login:ip:${req.ip}`, 30, 60))) throw tooMany();
+    await this.limits.checkAddress(req.ip);
     const { user, backupCodes } = await this.enrollment.complete(body.ticket, body.code, req.ip);
     return { ...(await this.startSession(user, req, res, { mfa: "enrolled" })), backupCodes };
   }
@@ -205,7 +257,7 @@ export class AuthController implements OnModuleInit {
   @Post("first-sign-in")
   @HttpCode(200)
   async completeFirstSignIn(@Body(new ZodPipe(firstSignInSchema)) body: FirstSignInRequest, @Req() req: Request) {
-    if (!(await this.redis.allow(`login:ip:${req.ip}`, 30, 60))) throw tooMany();
+    await this.limits.checkAddress(req.ip);
     return this.firstSignIn.complete(body, req.ip);
   }
 
@@ -241,7 +293,7 @@ export class AuthController implements OnModuleInit {
   @Post("passkeys/login/options")
   @HttpCode(200)
   async passkeySignInOptions(@Body(new ZodPipe(passkeySignInOptionsSchema)) body: PasskeySignInOptionsRequest, @Req() req: Request) {
-    if (!(await this.redis.allow(`login:ip:${req.ip}`, 30, 60))) throw tooMany();
+    await this.limits.checkAddress(req.ip);
     return this.passkeys.signInOptions(body.email);
   }
 
@@ -257,14 +309,40 @@ export class AuthController implements OnModuleInit {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
-    if (!(await this.redis.allow(`login:ip:${req.ip}`, 30, 60))) throw tooMany();
+    await this.limits.checkAddress(req.ip);
     const found = await this.passkeys.signIn(body.challengeId, body.response);
     if (!found) {
       await this.audit.append({ actorId: null, action: "auth.login", outcome: "failure", ip: req.ip, detail: { method: "passkey" } });
       throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "The passkey could not be verified" });
     }
+    // Someone with an authenticator app also gives a code (ADR-014), unless this browser is trusted.
+    if (found.user.totpEnabledAt && !(await this.trusted.isTrusted(req, found.user.id))) {
+      const ticket = randomBytes(32).toString("base64url");
+      await this.redis.client.set(passkeyTicketKey(ticket), JSON.stringify({ userId: found.user.id, credentialId: found.credential.credentialId }), "EX", 5 * 60);
+      throw new UnauthorizedException({ code: "MFA_REQUIRED", message: "Enter your verification code", details: { methods: ["totp"], ticket } });
+    }
     const session = await this.startSession(found.user, req, res, { method: "passkey" });
     return { ...session, passkey: { credentialId: found.credential.credentialId, envelope: b64(found.credential.prfEnvelope) } };
+  }
+
+  /** Passkey sign-in, step 3 for someone with an authenticator app: the ticket from the passkey step and a code. */
+  @Post("passkeys/login/mfa")
+  @HttpCode(200)
+  async passkeySignInMfa(@Body(new ZodPipe(passkeySignInMfaSchema)) body: PasskeySignInMfaRequest, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    await this.limits.checkAddress(req.ip);
+    const raw = await this.redis.client.get(passkeyTicketKey(body.ticket));
+    if (!raw) throw new UnauthorizedException({ code: "TICKET_EXPIRED", message: "That took too long. Sign in with your passkey again." });
+    const { userId, credentialId } = JSON.parse(raw) as { userId: string; credentialId: string };
+    if (!(await this.redis.allow(`mfa:${userId}`, 10, 300))) throw tooMany();
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (!(await checkSecondFactor(this.prisma, this.config, user, body.totp))) {
+      await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "failure", ip: req.ip, detail: { method: "passkey", reason: "mfa" } });
+      throw new UnauthorizedException({ code: "INVALID_CODE", message: "Invalid verification code" });
+    }
+    await this.redis.client.del(passkeyTicketKey(body.ticket));
+    const credential = await this.prisma.webAuthnCredential.findFirstOrThrow({ where: { userId, credentialId } });
+    const session = await this.startSession(user, req, res, { method: "passkey" });
+    return { ...session, passkey: { credentialId, envelope: b64(credential.prfEnvelope) }, ...(await this.trustOffer(true)) };
   }
 
   /**
@@ -319,6 +397,7 @@ export class AuthController implements OnModuleInit {
       });
       await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date(), endReason: "password_changed" } });
       await notify(tx, userId, "security.password_changed");
+      await tx.trustedBrowser.deleteMany({ where: { userId } }); // trusted browsers ask for the code again (ADR-014)
       await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "success", ip: req.ip }, tx);
     });
     res.clearCookie(SESSION_COOKIE, { path: "/" });
@@ -352,6 +431,7 @@ export class AuthController implements OnModuleInit {
       await tx.user.update({ where: { id: userId }, data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, authHash, ...keepUnlock } });
       await tx.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date(), endReason: "password_changed" } });
       await notify(tx, userId, "security.password_changed");
+      await tx.trustedBrowser.deleteMany({ where: { userId } }); // trusted browsers ask for the code again (ADR-014)
       await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "success", ip: req.ip, detail: { only: "account password" } }, tx);
     });
     res.clearCookie(SESSION_COOKIE, { path: "/" });

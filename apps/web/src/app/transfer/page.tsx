@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { ArrowLeftRight, Plus } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import { CreateVaultButton } from "@/components/vault-nav";
 import { Button, Card, EmptyState, ErrorText, Field, Notice, PageHeader, inputClass } from "@/components/ui";
 import { VaultDetailsDialog } from "@/components/vault-dialogs";
 import { api, ApiError } from "@/lib/api";
@@ -150,9 +151,7 @@ export default function Transfer() {
         <PageHeader title="Import and export" subtitle="Move logins in from another manager, or take an encrypted copy out." />
         <EmptyState icon={ArrowLeftRight} title="You don't have a vault yet">
           <p>Import puts logins into one of your vaults, and export copies one out. Create a vault first.</p>
-          <Button className="mt-4" icon={Plus} onClick={() => setCreating(true)}>
-            Create a vault
-          </Button>
+          <CreateVaultButton className="mt-4" onClick={() => setCreating(true)} />
         </EmptyState>
         {creating && <VaultDetailsDialog onClose={() => setCreating(false)} onSaved={(id) => setVaultId(id)} />}
       </AppShell>

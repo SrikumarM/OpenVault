@@ -6,6 +6,7 @@ import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { memberRows } from "./member-rows";
+import { SettingsService } from "../settings/settings.service";
 
 /**
  * Your account: the own-scope side of Administration → Users. Everything here is about the signed-in person and takes
@@ -19,6 +20,7 @@ export class AccountController {
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly settings: SettingsService,
   ) {}
 
   /** The same row the Users page shows for you, plus the organization rules that decide what you can change. */
@@ -27,7 +29,7 @@ export class AccountController {
     const me = req.session.userId;
     const m = await this.prisma.membership.findFirst({ where: { userId: me, suspendedAt: null }, include: { org: { select: { escrowPublicKey: true } } } });
     if (!m) throw new ForbiddenException({ code: "PERMISSION_DENIED", message: "Permission denied" });
-    const [row] = await memberRows(this.prisma, m.orgId, me, me, this.config.SESSION_IDLE_TIMEOUT_MINUTES);
+    const [row] = await memberRows(this.prisma, m.orgId, me, me, (await this.settings.get<number>("retention.session_idle_minutes")));
     return {
       user: row,
       policy: { mfaRequired: this.config.MFA_REQUIRED, escrowEnabled: !!m.org.escrowPublicKey },

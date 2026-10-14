@@ -9,8 +9,14 @@ import { isPermission, isSelfService, PERMISSIONS, SELF_SERVICE } from "@pm/auth
 const CONTENT_PREFIXES = ["vault.", "folder.", "item.", "template.", "custom_field.", "sharing.", "export."];
 export const isContentPermission = (p: string): boolean => CONTENT_PREFIXES.some((x) => p.startsWith(x)) && !p.endsWith(".menu.view") && p !== "vault.create";
 
+/**
+ * What a person may do with keys (ADR-018). A role decides *what* (add, edit, show, copy, share… keys); owning or
+ * sharing a vault decides *where*. Both must say yes, so a role never opens a vault on its own: it holds no key.
+ */
+export const isItemCapability = (p: string): boolean => p.startsWith("item.");
+
 /** May this permission be put in a role? */
-export const roleAssignable = (p: string): boolean => isPermission(p) && !isContentPermission(p);
+export const roleAssignable = (p: string): boolean => isPermission(p) && (!isContentPermission(p) || isItemCapability(p));
 
 const all = [...PERMISSIONS.keys()];
 
@@ -18,17 +24,19 @@ const all = [...PERMISSIONS.keys()];
 export const TEMPLATE_IO = ["templates.export", "templates.import"];
 
 /**
- * The part of the Member role an organization may switch: self-service (`account.*`), for an organization that wants its
- * administrators to handle, say, passkeys for everyone, and the template files.
+ * The part of the Member role an organization may switch (taken out for everyone, given back to some by another role):
+ * self-service (`account.*`), the template files, every menu, your own Overview, creating vaults, and what people may
+ * do with keys (ADR-018).
  */
-export const memberSwitchable = (p: string): boolean => isSelfService(p) || TEMPLATE_IO.includes(p);
+export const memberSwitchable = (p: string): boolean =>
+  isSelfService(p) || TEMPLATE_IO.includes(p) || p.endsWith(".menu.view") || p === "dashboard.view.own" || p === "vault.create" || isItemCapability(p) || p.startsWith("generator.");
 
 /**
  * What everyone in the organization can do: use the app, and manage their own account. Always applied. Only the
  * switchable part (above) can be changed; the rest is kept in step with the code.
  */
 const MEMBER = [
-  "dashboard.view",
+  "dashboard.view.own",
   "vault.menu.view",
   "vault.create",
   "templates.menu.view",
@@ -41,12 +49,19 @@ const MEMBER = [
   "preferences.read",
   "preferences.update",
   ...all.filter((p) => p.startsWith("generator.")),
+  ...all.filter(isItemCapability),
 ];
 
 // The switchable part comes from the Member role, so an organization that changes it there changes it for auditors too.
 const AUDITOR = [
   ...MEMBER.filter((p) => !memberSwitchable(p)),
   "organization.read",
+  "dashboard.view.org",
+  "settings.organization.view",
+  "settings.branding.view",
+  "settings.security.view",
+  "settings.retention.view",
+  "settings.icons.view",
   "member.read",
   "role.read",
   "permission.read",

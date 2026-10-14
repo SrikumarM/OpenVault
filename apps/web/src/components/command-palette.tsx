@@ -100,7 +100,7 @@ export function CommandPalette() {
       .map((p) => ({ id: `p:${p.route}`, group: "Go to", label: p.label, hint: p.route, icon: CornerDownLeft, run: () => go(p.route) }));
     const actions: Entry[] = [
       ...(can("vault.items.action.create") ? [{ id: "a:new", group: "Do" as const, label: "New login", icon: Plus, run: () => go("/vault", newLoginInVault) }] : []),
-      { id: "a:vault", group: "Do", label: "New vault", icon: VaultIcon, run: () => (setOpen(false), window.dispatchEvent(new Event("pm:new-vault"))) },
+      ...(can("vaults.action.create") ? [{ id: "a:vault", group: "Do" as const, label: "New vault", icon: VaultIcon, run: () => (setOpen(false), window.dispatchEvent(new Event("pm:new-vault"))) }] : []),
       { id: "a:tpl", group: "Do", label: "Manage templates", icon: LayoutTemplate, run: () => go("/templates") },
       { id: "a:gen", group: "Do", label: "Generate a password", icon: Dices, run: () => go("/generator") },
       ...(can("account.action.passkeys") ? [{ id: "a:passkey", group: "Do" as const, label: "Register a passkey", icon: Fingerprint, run: () => go("/account") }] : []),

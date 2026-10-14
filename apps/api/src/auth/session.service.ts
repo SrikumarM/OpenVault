@@ -3,6 +3,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Session, User } from "@prisma/client";
 import { APP_CONFIG, type AppConfig } from "../common/config";
 import { PrismaService } from "../common/prisma.service";
+import { SettingsService } from "../settings/settings.service";
 
 export const SESSION_COOKIE = "pm_session";
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -24,6 +25,7 @@ export class SessionService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly settings: SettingsService,
   ) {}
 
   /** Returns the raw cookie token (shown once) and the CSRF token. Only a hash of the token is stored. */
@@ -57,7 +59,7 @@ export class SessionService {
     if (session.user.status !== "ACTIVE") return { session: null, ended: session.user.status === "SUSPENDED" ? "suspended" : null };
 
     // Idle timeout: a session nobody has used for a while is ended, so a forgotten browser does not stay signed in.
-    const idleMs = this.config.SESSION_IDLE_TIMEOUT_MINUTES * 60_000;
+    const idleMs = (await this.settings.get<number>("retention.session_idle_minutes")) * 60_000;
     const idle = Date.now() - session.lastSeenAt.getTime();
     if (idleMs > 0 && idle > idleMs) {
       await this.revoke(session.id, "idle");

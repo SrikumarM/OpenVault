@@ -6,6 +6,9 @@ import { useEffect, useState } from "react";
 import { ErrorText, Spinner } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { Tile } from "./tile";
+import { formatTime } from "@/lib/format";
+import { TimeZoneTag } from "@/components/time-zone";
+import { useCan } from "@/lib/manifest";
 
 interface Overview {
   generatedAt: string;
@@ -27,6 +30,9 @@ const n = (x: number, one: string, many: string) => `${x} ${x === 1 ? one : many
  * vault, which stays unreadable to administrators.
  */
 export function OrgOverview() {
+  // The figures need dashboard.view.org; the lists behind them need their own pages (ADR-016).
+  const users = useCan("admin.users");
+  const audit = useCan("admin.audit");
   const [o, setO] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -54,16 +60,17 @@ export function OrgOverview() {
   return (
     <div className="space-y-4">
       <section aria-label="People" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Tile label="People" value={o.people.total} foot={`${o.people.active} active, ${n(o.people.owners, "owner", "owners")}`} icon={Users} tone="bg-brand-soft text-brand" />
-        <Tile label="Online now" value={o.connection.onlineNow} foot={`${n(o.connection.signedIn24h, "person", "people")} signed in during the last 24 hours`} icon={Wifi} tone="bg-ok-soft text-ok" />
+        <Tile href={users ? "/access/users?show=all" : undefined} label="People" value={o.people.total} foot={`${o.people.active} active, ${n(o.people.owners, "owner", "owners")}`} icon={Users} tone="bg-brand-soft text-brand" />
+        <Tile href={users ? "/access/users?show=online" : undefined} label="Online now" value={o.connection.onlineNow} foot={`${n(o.connection.signedIn24h, "person", "people")} signed in during the last 24 hours`} icon={Wifi} tone="bg-ok-soft text-ok" />
         <Tile
+          href={users ? "/access/users?show=pending" : undefined}
           label="Not joined yet"
           value={o.people.notJoined + o.invitations.open}
           foot={`${n(o.invitations.open, "invitation", "invitations")} open, ${n(o.temporaryPasswords.pending, "temporary password", "temporary passwords")} waiting${o.invitations.expired + o.temporaryPasswords.expired ? `, ${o.invitations.expired + o.temporaryPasswords.expired} expired` : ""}`}
           icon={UserPlus}
           tone="bg-info-soft text-info"
         />
-        <Tile label="Suspended" value={o.people.suspended} foot={o.connection.neverSignedIn ? `${n(o.connection.neverSignedIn, "active person has", "active people have")} never signed in` : "Everyone active has signed in"} icon={LogIn} tone="bg-warn-soft text-warn" />
+        <Tile href={users ? "/access/users?show=suspended" : undefined} label="Suspended" value={o.people.suspended} foot={o.connection.neverSignedIn ? `${n(o.connection.neverSignedIn, "active person has", "active people have")} never signed in` : "Everyone active has signed in"} icon={LogIn} tone="bg-warn-soft text-warn" />
       </section>
 
       <div className="grid gap-4 xl:grid-cols-3">
@@ -91,7 +98,12 @@ export function OrgOverview() {
           </ul>
           {o.twoStep.none > 0 && (
             <p className="mt-4 text-xs text-muted">
-              People without it are asked to set it up at their next sign-in when your organization requires it. <Link href="/access/users" className="font-semibold text-brand hover:underline">See them in Users</Link>
+              People without it are asked to set it up at their next sign-in when your organization requires it.{" "}
+              {users && (
+                <Link href="/access/users" className="font-semibold text-brand hover:underline">
+                  See them in Users
+                </Link>
+              )}
             </p>
           )}
         </section>
@@ -160,16 +172,18 @@ export function OrgOverview() {
                   <ShieldAlert className="mt-px h-4 w-4 shrink-0 text-warn" aria-hidden /> More failures than usual. Check the audit log for where they came from.
                 </p>
               )}
-              <Link href="/audit?action=auth.login&outcome=failure" className="inline-block text-sm font-semibold text-brand hover:underline">
-                See them in the audit log
-              </Link>
+              {audit && (
+                <Link href="/audit?action=auth.login&outcome=failure" className="inline-block text-sm font-semibold text-brand hover:underline">
+                  See them in the audit log
+                </Link>
+              )}
             </dl>
           ) : (
             <p className="text-sm text-muted">Shown to people who may read the audit log.</p>
           )}
         </section>
       </div>
-      <p className="text-xs text-muted">Counted at {new Date(o.generatedAt).toLocaleTimeString()}. "Online now" means the app was open in the last 5 minutes.</p>
+      <p className="text-xs text-muted">Counted at {formatTime(o.generatedAt)} <TimeZoneTag at={o.generatedAt} />. "Online now" means the app was open in the last 5 minutes.</p>
     </div>
   );
 }

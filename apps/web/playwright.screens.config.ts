@@ -30,7 +30,13 @@ export default defineConfig({
   workers: 1,
   reporter: [["list"]],
   globalSetup: "./e2e/global-setup.ts",
-  use: { baseURL: `http://localhost:${WEB_PORT}`, trace: "retain-on-failure", screenshot: "only-on-failure" },
+  // The suites were written to start in the vault after sign-in; the app's own default start page is Overview (ADR-015).
+  use: {
+    baseURL: `http://localhost:${WEB_PORT}`,
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
+    storageState: { cookies: [], origins: [{ origin: `http://localhost:${WEB_PORT}`, localStorage: [{ name: "pm.landing", value: "/vault" }] }] },
+  },
   webServer: [
     {
       command: "corepack pnpm --dir ../api exec tsc -p tsconfig.build.json && node ../api/dist/main.js",

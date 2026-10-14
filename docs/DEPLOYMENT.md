@@ -74,3 +74,14 @@ docker compose -f docker-compose.db.yml -f docker-compose.db.dev.yml up -d
 ## Optional: email
 
 Set `SMTP_URL` and `SMTP_FROM` in `deploy/.env` (both or neither) and restart the app stack. Use `smtp://user:pass@host:587` (STARTTLS, required in production) or `smtps://user:pass@host:465`; URL-encode special characters in the credentials. With email on, invitation links are sent to the invitee instead of being shown to the administrator, and notifications are emailed. If the SMTP server is unreachable, invitations fall back to showing the link and notification emails retry for 24 hours. See [API.md](API.md#email-optional).
+
+## Allowed addresses and proxies
+
+Settings → Security can restrict the whole app to a list of addresses or networks ([ADR-011](adr/011-organization-settings-and-branding.md)). The API sees the client's address through the proxies in front of it:
+
+- **All-in-one stack** (browser → web → API): `TRUST_PROXY_HOPS=1`. This is the default in `docker-compose.yml`.
+- **With the Caddy front** (browser → Caddy → web → API): set `TRUST_PROXY_HOPS=2`.
+
+**If you locked yourself out:** set `IP_ALLOWLIST_DISABLED=true` for the API, restart it, fix the list in Settings → Security, then remove the variable and restart again.
+
+Item history, recycle-bin days and the unused-session time are now organization settings (Settings → Data retention). The environment values `ITEM_HISTORY_MAX`, `TRASH_RETENTION_DAYS` and `SESSION_IDLE_TIMEOUT_MINUTES` remain their defaults.

@@ -3,6 +3,7 @@
 import { passwordRules } from "@pm/validation";
 import { clsx } from "clsx";
 import { Check, Circle } from "lucide-react";
+import { currentBranding } from "@/lib/branding";
 
 /**
  * The password rules as a checklist that ticks off while typing. The rules are checked here, in the browser, because
@@ -10,7 +11,7 @@ import { Check, Circle } from "lucide-react";
  * so nothing shouts at someone halfway through typing.
  */
 export function PasswordChecklist({ password, email, id }: { password: string; email?: string; id?: string }) {
-  const rules = passwordRules(password, email);
+  const rules = passwordRules(password, email, currentBranding().passwordMinLength);
   const typed = password.length > 0;
   return (
     <ul id={id} aria-label="Password rules" className="mt-2 grid gap-1 text-xs">

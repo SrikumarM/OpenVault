@@ -6,6 +6,7 @@ import { AppModule } from "../src/app.module";
 import { configureApp } from "../src/bootstrap";
 import { PrismaService } from "../src/common/prisma.service";
 import { RedisService } from "../src/common/redis.service";
+import { SettingsService } from "../src/settings/settings.service";
 
 export const ORIGIN = "http://localhost:3000";
 export const rnd = (n: number): string => randomBytes(n).toString("base64url");
@@ -44,6 +45,8 @@ export async function resetState(app: INestApplication): Promise<void> {
   await prisma.$executeRawUnsafe(
     'TRUNCATE "AuditEvent","Session","Device","Grant","KeyEnvelope","Item","Folder","Vault","Membership","Team","Role","Organization","Invitation","User","InstanceSettings" RESTART IDENTITY CASCADE',
   );
+  // the organization's settings are cached for a few seconds: forget the previous test's
+  app.get(SettingsService).invalidate();
   const redis = app.get(RedisService).client;
   const keys = await redis.keys("rl:*");
   if (keys.length) await redis.del(...keys);

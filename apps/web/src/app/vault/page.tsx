@@ -34,6 +34,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/app-shell";
+import { CreateVaultButton } from "@/components/vault-nav";
 import { useDialogs } from "@/components/dialogs";
 import { MenuButton } from "@/components/menu-button";
 import { Modal } from "@/components/modal";
@@ -58,6 +59,7 @@ import {
   secretsOf,
   subtitleOf,
   subtreeIds,
+  toLoginRecord,
   type ItemData,
   type ItemRow,
   type VaultData,
@@ -73,7 +75,7 @@ import { ItemForm } from "./item-form";
 import { SharePanel } from "./share";
 import { ShareDialog, type ShareTarget } from "./share-dialog";
 import { TrashPanel } from "./trash";
-import { VaultSettingsPanel } from "./vault-settings";
+import { useBranding } from "@/lib/branding";
 
 interface Editing {
   id: string | null;
@@ -132,13 +134,14 @@ export default function VaultPage() {
   const canDelete = useCan("vault.items.action.delete");
   const canReveal = useCan("vault.items.action.view_decrypted");
   const canCopy = useCan("vault.items.action.copy");
+  const clearSeconds = useBranding().clipboardSeconds;
   const canHistory = useCan("vault.items.action.history");
   const canShare = useCan("vault.items.action.share");
   const canFolders = useCan("vault.items.action.folders");
   const canBin = useCan("vault.trash");
   const canSettings = useCan("vault.settings");
 
-  // Links from elsewhere: the top search (?q=) and deep links to a view (?view=settings|share|templates).
+  // Links from elsewhere: the top search (?q=) and deep links (?view=settings opens the vault's details, ?view=share).
   const asked = useRef<string | null>(null);
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
@@ -148,11 +151,12 @@ export default function VaultPage() {
   useEffect(() => {
     const want = asked.current;
     if (!want) return;
-    if (want === "settings" && canSettings) setView("settings");
+    // Vault settings used to be a page of its own: its name, colour and icon are in the vault's details now.
+    if (want === "settings" && active && active.owner !== false) setVaultDialog("details");
     else if (want === "share" && canShare) setSharing(true);
     else return;
     asked.current = null;
-  }, [canSettings, canShare]);
+  }, [active, canShare]);
 
   useEffect(() => {
     if (status === "anonymous" || status === "locked") router.replace("/login");
@@ -369,6 +373,13 @@ export default function VaultPage() {
     setCopied(r.id);
     setTimeout(() => setCopied((c) => (c === r.id ? null : c)), 2500);
   }
+  /** A username is not secret: copied as is, without clearing the clipboard later. */
+  async function copyText(r: ItemRow, what: "user", text: string) {
+    await navigator.clipboard.writeText(text);
+    const mark = `${r.id}:${what}`;
+    setCopied(mark);
+    setTimeout(() => setCopied((c) => (c === mark ? null : c)), 2500);
+  }
 
   if (status !== "unlocked") return null;
 
@@ -388,9 +399,7 @@ export default function VaultPage() {
             A vault keeps logins, keys and notes together under its own key. Make one for yourself, and more later for a team, a project or family. You can
             share a whole vault, or single folders and items from inside it.
           </p>
-          <Button icon={Plus} className="mt-6" onClick={() => window.dispatchEvent(new Event("pm:new-vault"))}>
-            Create a vault
-          </Button>
+          <CreateVaultButton className="mt-6" />
           <p className="mt-4 text-xs text-muted">Vaults other people share with you appear here and in the sidebar.</p>
         </section>
       </AppShell>
@@ -482,11 +491,10 @@ export default function VaultPage() {
                 label={`Vault actions for ${active.meta.name}`}
                 items={[
                   ...(canShare ? [{ label: members > 1 ? `Share vault (${members - 1})` : "Share vault", icon: Share2, onSelect: () => setSharing(true) }] : []),
-                  ...(owner ? [{ label: "Name and colour", icon: Palette, onSelect: () => setVaultDialog("details") }] : []),
+                  ...(owner ? [{ label: "Edit name, colour and icon", icon: Palette, onSelect: () => setVaultDialog("details") }] : []),
                   ...(canSettings
                     ? [{ label: active.templateId && data.templates.get(active.templateId) ? `Template for new items (${data.templates.get(active.templateId)!.def.name})…` : "Template for new items…", icon: LayoutTemplate, onSelect: () => setVaultDialog("template") }]
                     : []),
-                  ...(canSettings ? [{ label: "Vault settings", icon: SlidersHorizontal, onSelect: () => setView("settings") }] : []),
                   { label: "Lock", icon: Lock, onSelect: lock },
                   ...(owner ? [{ label: "Delete vault", icon: Trash2, danger: true, onSelect: () => setVaultDialog("delete") }] : []),
                 ]}
@@ -527,22 +535,7 @@ export default function VaultPage() {
       </header>
       <ErrorText error={error} />
 
-      {view !== "items" && active ? (
-        <section className="animate-fade-up surface">
-          <div className="flex items-center gap-2 border-b border-line px-4 py-3">
-            <button type="button" onClick={() => setView("items")} className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-medium text-muted hover:bg-brand-soft hover:text-brand">
-              <ArrowLeft className="h-4 w-4" aria-hidden /> Back to items
-            </button>
-            <span className="text-line" aria-hidden>
-              /
-            </span>
-            <h2 className="text-sm font-semibold">Vault settings</h2>
-          </div>
-          <div className="p-4 sm:p-5">
-            <VaultSettingsPanel vault={active} itemCount={data.items.size} />
-          </div>
-        </section>
-      ) : (
+      {(
         <div
           className="overflow-hidden surface lg:flex lg:h-[calc(100vh-12.5rem)] lg:min-h-[32rem]"
           style={{ ["--fw" as string]: `${foldersW}px`, ["--dw" as string]: `${detailW}px` }}
@@ -623,6 +616,7 @@ export default function VaultPage() {
                         const link = safeHref(linkOf(r, tpl));
                         const exp = expiryState(r.data.expiresAt);
                         const sub = subtitleOf(r, tpl);
+                        const user = toLoginRecord(r, tpl).username;
                         const on = selectedId === r.id;
                         const stop = (e: React.SyntheticEvent) => e.stopPropagation();
                         return (
@@ -631,8 +625,8 @@ export default function VaultPage() {
                             onClick={() => setSelectedId(r.id)}
                             className={clsx("group relative cursor-pointer rounded-xl px-3 py-2.5 transition", on ? "bg-brand-soft ring-1 ring-brand/20" : "hover:bg-raised")}
                           >
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="flex min-w-0 items-center gap-3">
+                            <div className="flex items-center gap-3">
+                              <div className="flex min-w-0 flex-1 items-center gap-3">
                                 <EntityIcon icon={r.data.icon} name={r.data.title} size="sm" />
                                 <div className="min-w-0">
                                   <p className="flex items-center gap-1.5 text-sm font-semibold">
@@ -672,12 +666,33 @@ export default function VaultPage() {
                                   </p>
                                 </div>
                               </div>
-                              <div onClick={stop} className={clsx("flex shrink-0 gap-0.5 transition group-hover:opacity-100 group-focus-within:opacity-100", !on && "lg:opacity-40")}>
-                                {canCopy && (
-                                  <button type="button" aria-label="Copy" title="Copy password" disabled={!secret} onClick={() => void copy(r, secret)} className={iconBtn}>
-                                    {copied === r.id ? <Check className="h-4 w-4 text-ok" aria-hidden /> : <Copy className="h-4 w-4" aria-hidden />}
+                              {/* copying is what people come for: username and password, always shown (not only on hover) */}
+                              {canCopy && (
+                                <div onClick={stop} className="flex shrink-0 items-center rounded-lg bg-panel ring-1 ring-line" role="group" aria-label={`Copy from ${r.data.title}`}>
+                                  <button
+                                    type="button"
+                                    onClick={() => void copyText(r, "user", user)}
+                                    aria-label={`Copy the username of ${r.data.title}`}
+                                    title={user ? `Copy username (${user})` : "No username"}
+                                    disabled={!user}
+                                    className="grid h-8 w-8 place-items-center rounded-l-lg text-muted transition hover:bg-brand-soft hover:text-brand disabled:pointer-events-none disabled:opacity-35"
+                                  >
+                                    {copied === `${r.id}:user` ? <Check className="h-4 w-4 text-ok" aria-hidden /> : <UserRound className="h-4 w-4" aria-hidden />}
                                   </button>
-                                )}
+                                  <span aria-hidden className="h-4 w-px bg-line" />
+                                  <button
+                                    type="button"
+                                    onClick={() => void copy(r, secret)}
+                                    aria-label={`Copy the password of ${r.data.title}`}
+                                    title="Copy password"
+                                    disabled={!secret}
+                                    className="grid h-8 w-8 place-items-center rounded-r-lg text-brand transition hover:bg-brand-soft disabled:pointer-events-none disabled:opacity-35"
+                                  >
+                                    {copied === r.id ? <Check className="h-4 w-4 text-ok" aria-hidden /> : <KeyRound className="h-4 w-4" aria-hidden />}
+                                  </button>
+                                </div>
+                              )}
+                              <div onClick={stop} className={clsx("flex shrink-0 items-center gap-0.5 transition group-hover:opacity-100 group-focus-within:opacity-100", !on && "lg:opacity-40")}>
                                 {canReveal && (
                                   <button type="button" aria-label={revealed === r.id ? "Hide" : "Show"} title={revealed === r.id ? "Hide" : "Show"} onClick={() => setRevealed(revealed === r.id ? null : r.id)} className={iconBtn}>
                                     {revealed === r.id ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
@@ -692,7 +707,6 @@ export default function VaultPage() {
                                   label={`More actions for ${r.data.title}`}
                                   className="self-center"
                                   items={[
-                                    ...(canCopy && sub ? [{ label: "Copy username", icon: UserRound, onSelect: () => void navigator.clipboard.writeText(sub) }] : []),
                                     ...(link ? [{ label: "Open website", icon: ExternalLink, onSelect: () => window.open(link, "_blank", "noopener,noreferrer") }] : []),
                                     ...(canShare ? [{ label: data.scopes.has(r.id) ? `Share item (${data.scopes.get(r.id)!.members.length})` : "Share item", icon: Share2, onSelect: () => setShareTarget({ scopeType: "ITEM", scopeId: r.id, name: r.data.title }) }] : []),
                                     ...(canDuplicate ? [{ label: "Duplicate", icon: CopyPlus, onSelect: () => void duplicate(r) }] : []),
@@ -770,7 +784,7 @@ export default function VaultPage() {
 
       {copied && (
         <div role="status" className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 animate-pop-in">
-          <Badge tone="ok">Password copied · clipboard clears in 30 s</Badge>
+          <Badge tone="ok">{clearSeconds > 0 ? `Password copied · clipboard clears in ${clearSeconds} s` : "Password copied"}</Badge>
         </div>
       )}
 

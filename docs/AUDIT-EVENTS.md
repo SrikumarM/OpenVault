@@ -56,6 +56,12 @@ passwords or item contents.
 | `share_rule.create` / `share_rule.update` / `share_rule.delete` | a sharing rule saved or removed (resource: its vault) | `rule`, `recipients`, `items` |
 | `share_rule.sync` | a sharing rule synced (each share is also its own `scope.*` event) | `rule`, `added`, `removed` |
 | `template.export` / `template.import` | templates written to or read from a file | `library`, `count` |
+| `settings.update` / `settings.reset` | an organization setting changed or set back to its default (resource `setting:<key>`) | `key`, `from`, `to` (and `size` for an uploaded logo) |
+| `auth.address_blocked` | an address went over the sign-in attempts per minute and waits for the cooling period | `perMinute`, `minutes` |
+| `auth.account_locked` | too many wrong passwords locked an account (resource: the person, when the account exists) | `attempts`, `minutes` |
+| `member.session_revoke` | an administrator ended one of someone's sessions | `session` |
+| `member.sign_in_unlock` | an administrator ended a sign-in lock | `wasLocked` |
+| `security.ip_denied` | a request from an address outside the allowed list was refused (at most once a minute per address) | `path` |
 | `audit.retention_update` / `audit.purge` | retention changed / old events removed | `days` / `removed` |
 | `permission.assign` / `permission.revoke` | grant created or removed | `permission`, `effect`, `scopeType` |
 | `auth.passkey_add` / `auth.passkey_remove` | passkey registered or removed | |

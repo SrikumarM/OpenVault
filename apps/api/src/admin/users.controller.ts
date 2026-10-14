@@ -13,7 +13,9 @@ import { PrismaService } from "../common/prisma.service";
 import { MailService } from "../mail/mail.service";
 import { notify } from "../notifications/notifications";
 import { invitedRoles } from "../registration/registration.controller";
-import { memberRows } from "./member-rows";
+import { memberRows, onlineSince } from "./member-rows";
+import { SettingsService } from "../settings/settings.service";
+import { SignInLimits } from "../auth/sign-in-limits";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
 
@@ -33,6 +35,8 @@ export class UsersController {
     private readonly audit: AuditService,
     private readonly mail: MailService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly settings: SettingsService,
+    private readonly limits: SignInLimits,
   ) {}
 
   @Get("users")
@@ -40,7 +44,7 @@ export class UsersController {
     const me = req.session.userId;
     const orgId = await this.access.requireOrg(me, "member.read");
     const [users, invites] = await Promise.all([
-      memberRows(this.prisma, orgId, me, undefined, this.config.SESSION_IDLE_TIMEOUT_MINUTES),
+      memberRows(this.prisma, orgId, me, undefined, (await this.settings.get<number>("retention.session_idle_minutes"))),
       this.prisma.invitation.findMany({ where: { kind: "ORG_INVITE", usedAt: null }, orderBy: { createdAt: "desc" }, select: { id: true, email: true, expiresAt: true, createdAt: true, payload: true } }),
     ]);
     const members = new Set(users.map((u) => u.email));
@@ -48,8 +52,10 @@ export class UsersController {
     // The roles each invitation will give when accepted (a role deleted since is simply not listed).
     const roleIds = [...new Set(open.flatMap((i) => invitedRoles(i.payload).roleIds))];
     const names = new Map((roleIds.length ? await this.prisma.role.findMany({ where: { orgId, id: { in: roleIds } }, select: { id: true, name: true } }) : []).map((r) => [r.id, r.name] as const));
+    // Accounts locked after too many wrong passwords (Settings → Security), and for how much longer.
+    const locked = await Promise.all(users.map((u) => this.limits.lockedFor(u.email)));
     return {
-      users,
+      users: users.map((u, i) => ({ ...u, signInLockedFor: locked[i]! })),
       // Invitations nobody has accepted yet: people, but no account so far.
       invitations: open.map((i) => ({
         id: i.id,
@@ -86,6 +92,7 @@ export class UsersController {
       await tx.user.update({ where: { id: m.userId }, data: { totpEnabledAt: null, totpSecretEnc: null, totpLastStep: null, backupCodeHashes: Prisma.DbNull } });
       await tx.session.updateMany({ where: { userId: m.userId, revokedAt: null }, data: { revokedAt: new Date(), endReason: "admin" } });
       await notify(tx, m.userId, "security.mfa_reset_by_admin");
+      await tx.trustedBrowser.deleteMany({ where: { userId: m.userId } });
       await this.audit.append({ actorId: me, action: "member.mfa_reset", resource: `user:${m.userId}`, outcome: "success", ip: req.ip }, tx);
     });
   }
@@ -126,11 +133,62 @@ export class UsersController {
     return { temporaryPassword: { expiresAt: expiresAt.toISOString(), mustChange: body.mustChange } };
   }
 
+  /** Someone's open sessions (device, address, when last used), to end one of them. */
+  @Get("users/:userId/sessions")
+  async sessions(@Param("userId") userId: string, @Req() req: AuthedRequest) {
+    if (!idSchema.safeParse(userId).success) throw notFound();
+    const orgId = await this.access.requireOrg(req.session.userId, "member.revoke_sessions");
+    const m = await this.prisma.membership.findFirst({ where: { orgId, userId }, select: { userId: true } });
+    if (!m) throw notFound();
+    const idle = await this.settings.get<number>("retention.session_idle_minutes");
+    const now = new Date();
+    const rows = await this.prisma.session.findMany({
+      where: { userId, revokedAt: null, expiresAt: { gt: now }, ...(idle > 0 ? { lastSeenAt: { gt: new Date(now.getTime() - idle * 60_000) } } : {}) },
+      orderBy: { lastSeenAt: "desc" },
+      select: { id: true, createdAt: true, lastSeenAt: true, ip: true, userAgent: true },
+    });
+    const since = onlineSince(now.getTime(), idle);
+    return {
+      sessions: rows.map((s) => ({
+        id: s.id,
+        createdAt: s.createdAt.toISOString(),
+        lastSeenAt: s.lastSeenAt.toISOString(),
+        ip: s.ip,
+        userAgent: s.userAgent,
+        online: s.lastSeenAt >= since,
+        current: s.id === req.session.id,
+      })),
+    };
+  }
+
+  /** Ends one of someone's sessions (that browser is signed out at its next request). */
+  @Post("users/:userId/sessions/:sessionId/revoke")
+  @HttpCode(200)
+  async revokeSession(@Param("userId") userId: string, @Param("sessionId") sessionId: string, @Req() req: AuthedRequest) {
+    if (!idSchema.safeParse(sessionId).success) throw notFound();
+    const { m, me } = await this.target(req, "member.revoke_sessions", userId);
+    const { count } = await this.prisma.session.updateMany({ where: { id: sessionId, userId: m.userId, revokedAt: null }, data: { revokedAt: new Date(), endReason: "admin" } });
+    if (!count) throw notFound();
+    await this.audit.append({ actorId: me, action: "member.session_revoke", resource: `user:${m.userId}`, outcome: "success", ip: req.ip, detail: { session: sessionId } });
+    return { revoked: count };
+  }
+
+  /** Ends a sign-in lock early (after too many wrong passwords), and clears the count. */
+  @Post("users/:userId/unlock-sign-in")
+  @HttpCode(200)
+  async unlockSignIn(@Param("userId") userId: string, @Req() req: AuthedRequest) {
+    const { m, me } = await this.target(req, "member.revoke_sessions", userId);
+    const unlocked = await this.limits.unlock(m.user.email);
+    await this.audit.append({ actorId: me, action: "member.sign_in_unlock", resource: `user:${m.userId}`, outcome: "success", ip: req.ip, detail: { wasLocked: unlocked } });
+    return { unlocked };
+  }
+
   @Post("users/:userId/sessions/revoke")
   @HttpCode(200)
   async revokeSessions(@Param("userId") userId: string, @Req() req: AuthedRequest) {
     const { m, me } = await this.target(req, "member.revoke_sessions", userId);
     const { count } = await this.prisma.session.updateMany({ where: { userId: m.userId, revokedAt: null }, data: { revokedAt: new Date(), endReason: "admin" } });
+    await this.prisma.trustedBrowser.deleteMany({ where: { userId: m.userId } });
     await this.audit.append({ actorId: me, action: "member.sessions_revoke", resource: `user:${m.userId}`, outcome: "success", ip: req.ip, detail: { revoked: count } });
     return { revoked: count };
   }
@@ -145,6 +203,7 @@ export class UsersController {
       await tx.membership.update({ where: { id: m.id }, data: { suspendedAt: new Date() } });
       if (m.user.status === "ACTIVE") await tx.user.update({ where: { id: m.userId }, data: { status: "SUSPENDED" } });
       await tx.session.updateMany({ where: { userId: m.userId, revokedAt: null }, data: { revokedAt: new Date(), endReason: "suspended" } });
+      await tx.trustedBrowser.deleteMany({ where: { userId: m.userId } });
       await this.audit.append({ actorId: me, action: "member.suspend", resource: `user:${m.userId}`, outcome: "success", ip: req.ip }, tx);
     });
   }

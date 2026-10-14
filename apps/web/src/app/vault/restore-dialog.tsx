@@ -6,7 +6,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Modal } from "@/components/modal";
 import { Button, inputClass } from "@/components/ui";
 
-/** What the person chose: bring the folders back too, another folder, or the top level. */
+/** What the person chose: bring the folders back too, another folder, or All items (no folder). */
 export type RestoreTo = { kind: "chain" } | { kind: "folder"; folderId: string; label: string } | { kind: "top" };
 
 /**
@@ -91,7 +91,7 @@ export function RestoreDialog({
                 </select>
               ),
             )}
-          {topAllowed && option("top", <>Top level of {vaultName}</>, "Not in any folder. You can move it later.")}
+          {topAllowed && option("top", <>Restore to All items</>, `Not in a folder: it shows under All items in ${vaultName}. You can move it into a folder later.`)}
         </fieldset>
         <div className="flex justify-end gap-2 pt-1">
           <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
