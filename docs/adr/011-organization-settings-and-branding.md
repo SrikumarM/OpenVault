@@ -84,8 +84,8 @@ Before this, each organization setting had its own endpoint and its own column. 
   - **Emergency switch.** `IP_ALLOWLIST_DISABLED=true` turns the list off.
   - **Audit.** Refusals are audited once a minute per address.
   - **Depends on the proxy count.** The client address is `req.ip`, so `TRUST_PROXY_HOPS` must match the proxies in front:
-    - 1 for browser → web → API;
-    - 2 with Caddy in front.
+    - the web container appends the address connecting to it, so it is one hop: 1 when clients reach it directly, 2 behind one proxy (Caddy, nginx);
+    - a client's own `X-Forwarded-For` therefore never decides the address (corrected after ADR-019's review: Next passed the header on unchanged).
 - **Clipboard.** Copied passwords are cleared after the organization's number of seconds, only if the clipboard still holds them; 0 never clears.
 - **Formats.** Dates and times use the organization's locale, time zone and date style everywhere.
 

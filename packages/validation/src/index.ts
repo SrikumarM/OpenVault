@@ -78,11 +78,6 @@ export type LoginRequest = z.infer<typeof loginRequestSchema>;
 export const setupStatusSchema = z.object({ setupRequired: z.boolean() });
 export type SetupStatus = z.infer<typeof setupStatusSchema>;
 
-export const errorBodySchema = z.object({
-  error: z.object({ code: z.string(), message: z.string(), requestId: z.string().optional() }),
-});
-export type ErrorBody = z.infer<typeof errorBodySchema>;
-
 // ---- Vaults, folders, items (docs/SYNC.md) ----
 // IDs are client-generated because they are bound into the ciphertext (AAD) before upload.
 
@@ -364,7 +359,6 @@ export const rewrappedSchema = z
     scopes: z.array(z.object({ id: idSchema, parentWrap: b64u(32, 2048) }).strict()).max(20000),
   })
   .strict();
-export type RewrappedBody = z.infer<typeof rewrappedSchema>;
 
 const scopeRecipientSchema = z
   .object({
@@ -618,7 +612,6 @@ export type EscrowResetRequest = z.infer<typeof escrowResetSchema>;
 
 // ---- Passkeys (second factor) ----
 
-export const passkeyNameSchema = z.object({ name: z.string().trim().min(1).max(60) }).strict();
 /** When `prf` is present the passkey can also sign in without the master password. The envelope is the Account Key wrapped client-side. */
 export const passkeyVerifySchema = z
   .object({
@@ -690,3 +683,4 @@ export function passwordProblem(password: string, email?: string, min: number = 
 }
 
 export * from "./settings";
+export * from "./backups";

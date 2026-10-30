@@ -34,6 +34,9 @@ const STEP_UP_PERMISSIONS = [
   "member.reset_passkeys",
   "member.suspend",
   "member.remove",
+  "backup.run",
+  "backup.manage",
+  "backup.download",
 ];
 
 /** For actions on a vault that need a recent re-authentication (deleting a vault). */
@@ -60,11 +63,6 @@ const isOrgLibrary = (v: VaultRow) => v.kind === "LIBRARY" && !v.ownerId;
 const contentOnly = (permission: string) => permission.startsWith("item.") || permission.startsWith("folder.");
 
 export const vaultKind = () => new ConflictException({ code: "VAULT_KIND", message: "Template libraries hold templates only" });
-
-export interface VaultAccess {
-  vaultId: string;
-  decision: Result;
-}
 
 /** One place that answers "may this user do X to this resource?". Callers never build chains themselves. */
 @Injectable()

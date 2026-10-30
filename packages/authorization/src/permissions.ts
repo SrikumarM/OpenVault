@@ -54,6 +54,12 @@ const ENTRIES = [
   ...H("export.execute", "export.encrypted", "audit.export", "logs.export"),
   ...C("export.plaintext", "logs.manage_retention", "logs.manage_storage", "settings.registration.manage"),
   ...C("escrow.manage", "escrow.recover_member"),
+  // Database backups (ADR-019). One dump holds every organization's data, so changing jobs and taking a file away are
+  // critical: owners hold them, and an organization may give them to a role ("Backup operators").
+  ...L("backup.menu.view"),
+  ...M("backup.read"),
+  ...H("backup.run"),
+  ...C("backup.manage", "backup.download"),
 ] as const;
 
 export const PERMISSIONS: ReadonlyMap<string, Risk> = new Map(ENTRIES);

@@ -30,6 +30,7 @@ const TEXT: Record<string, string> = {
   "escrow.enrolled": "You joined recovery escrow",
   "escrow.withdrawn": "You left recovery escrow",
   "escrow.recovery_issued": "An administrator issued a new Recovery Key for your account",
+  "backup.failed": "A database backup failed. See Administration → Backups → History.",
 };
 
 /** In-app notifications. They never carry secrets or item names. */

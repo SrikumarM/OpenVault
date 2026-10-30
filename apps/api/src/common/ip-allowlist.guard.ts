@@ -25,7 +25,8 @@ export class IpAllowlistGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest<Request>();
     // Health checks, and the name and look of the sign-in page (the web server asks for them itself, from its own
     // address; nothing in them is secret).
-    if (/\/(health|settings\/public|branding\/logo)\/?$/.test(req.path)) return true;
+    // The whole path: a route ending in a parameter (/items/health) must not borrow an open path's name.
+    if (req.method === "GET" && /^\/api\/v1\/(health|settings\/public|branding\/logo)\/?$/.test(req.path)) return true;
     const list = await this.settings.get<string[]>("security.ip_allowlist");
     if (ipAllowed(list, req.ip)) return true;
     // one audit event per address and minute, so a scan cannot flood the log

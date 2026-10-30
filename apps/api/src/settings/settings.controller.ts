@@ -1,5 +1,5 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, Post, Put, Req, Res, UseGuards } from "@nestjs/common";
-import { SETTINGS, settingDef, settingUpdateSchema, type SettingDef, SECTION_VIEW } from "@pm/validation";
+import { settingDef, settingUpdateSchema, SECTION_VIEW } from "@pm/validation";
 import { Prisma } from "@prisma/client";
 import type { Response } from "express";
 import { z } from "zod";

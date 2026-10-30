@@ -29,7 +29,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @pm/api exec prisma generate
       - run: pnpm --filter @pm/api exec prisma migrate deploy
+      - name: S3-compatible store for the backup tests
+        run: docker run -d -p 127.0.0.1:18334:8333 chrislusf/seaweedfs:3.97 server -s3 -dir=/data -master.volumeSizeLimitMB=16 -volume.max=100
       - run: pnpm typecheck
+      # the restore command-line test runs dist/backups/restore-cli.js
+      - run: pnpm --filter @pm/api build
       - run: pnpm test
       - name: Install browser for end-to-end tests
         run: pnpm --filter @pm/web exec playwright install --with-deps chromium

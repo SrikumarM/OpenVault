@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, Inject, NotFoundException, Param, Post, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, Post, Req, UseGuards } from "@nestjs/common";
 import { hash } from "@node-rs/argon2";
 import { idSchema, temporaryPasswordSchema, type TemporaryPasswordRequest } from "@pm/validation";
 import { Prisma } from "@prisma/client";
@@ -7,7 +7,6 @@ import { AuditService } from "../audit/audit.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
 import { TEMPORARY_PASSWORD_TTL_MS } from "../auth/first-sign-in";
 import { INVITE_TTL_MS, newToken } from "../auth/key-material";
-import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { MailService } from "../mail/mail.service";
@@ -34,7 +33,6 @@ export class UsersController {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly mail: MailService,
-    @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly settings: SettingsService,
     private readonly limits: SignInLimits,
   ) {}

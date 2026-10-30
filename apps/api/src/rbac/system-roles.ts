@@ -70,6 +70,8 @@ const AUDITOR = [
   "audit.read",
   "audit.export",
   "logs.export",
+  "backup.menu.view",
+  "backup.read",
 ];
 
 /**

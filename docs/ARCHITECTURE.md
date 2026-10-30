@@ -37,20 +37,22 @@ Status: **Draft for review (Phase 0).** A modular monolith: one web app, one API
 
 Each module owns its tables and exposes a service interface; no module reads another module's tables directly.
 
-| Module | Responsibility |
+| Module (`apps/api/src/`) | Responsibility |
 |---|---|
-| `auth` | Registration, login, passkeys, MFA, step-up, recovery endpoints |
-| `sessions`, `devices` | Cookie sessions, rotation, device records |
-| `users`, `organizations`, `teams`, `roles`, `permissions`, `policies` | Identity, membership, RBAC data, policy engine |
-| `vaults`, `folders`, `items`, `custom-fields`, `attachments` | Encrypted data storage and sync |
-| `sharing` | Invitations, key envelopes, expiry, revocation |
-| `generator` | Template storage (generation itself is client-side) |
-| `security`, `notifications` | Security signals, notification center |
-| `audit` | Append-only, hash-chained events |
-| `import`, `export` | Job metadata (parsing and encryption are client-side) |
-| `common` | Config validation, errors, logging, request IDs |
+| `auth` | Login, sessions, passkeys, two-step codes, step-up, recovery, first sign-in, trusted browsers |
+| `registration` | Sign-up methods (invitation, open sign-up) |
+| `setup` | First-run setup, and restoring a backup onto a fresh server |
+| `admin` | People, the overview, account settings, icons |
+| `rbac`, `access`, `authz` | Roles, permissions and resource grants; the checks every controller calls |
+| `vault` | Vaults, items, history, attachments, templates, sharing, scopes, transfer, recycle bin |
+| `settings` | Organization settings (security, data retention, look) |
+| `backups` | Scheduled and offline database backups, destinations, retention, restore (ADR-019) |
+| `notifications`, `mail` | Notification center and the email outbox |
+| `audit` | Append-only, hash-chained events and their forwarding |
+| `health` | Liveness and readiness |
+| `common` | Config validation, errors, Prisma, Redis, request IDs |
 
-Shared code lives in `packages/`: `crypto`, `authorization`, `validation`, `shared-types`, `api-client` (typed fetch wrapper over shared Zod schemas), `importers`.
+Shared code lives in `packages/`: `crypto` (client-side encryption), `authorization` (permission names and checks), `validation` (Zod schemas shared by the API and the web app).
 
 ## 4. Request pipeline (every API call)
 

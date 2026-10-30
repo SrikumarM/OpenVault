@@ -1,12 +1,14 @@
 # Deployment
 
-Status: **Draft.** Everything runs on one host as three separate compose stacks that share an external Docker network.
+Status: **Draft.** Everything runs on one host, either as one all-in-one stack or as three stacks that share an external
+Docker network:
 
-| Stack | File | Contents | Status |
-|---|---|---|---|
-| 1. Database | `deploy/docker-compose.db.yml` | PostgreSQL 16, Redis 7 | Written, config validated, not yet started |
-| 2. Application | `deploy/docker-compose.app.yml` | `api`, `web` | Planned |
-| 3. Proxy | `deploy/docker-compose.proxy.yml` | TLS reverse proxy | Planned |
+| Stack | File | Contents |
+|---|---|---|
+| All-in-one | `deploy/docker-compose.yml` | PostgreSQL 16, Redis 7, `api`, `web` |
+| 1. Database | `deploy/docker-compose.db.yml` | PostgreSQL 16, Redis 7 |
+| 2. Application | `deploy/docker-compose.app.yml` | `api`, `web` |
+| 3. Proxy | `deploy/docker-compose.proxy.yml` | Caddy (HTTPS) in front of `web` on `pm-net` |
 
 ## All-in-one stack (recommended for a single host)
 
@@ -27,7 +29,10 @@ docker compose up -d --build
 
 Open `PM_PUBLIC_URL` (default `http://localhost:8090`). The port is bound to `127.0.0.1` by default
 (`PM_BIND`), because the browser only runs the encryption in a secure context: plain HTTP works on `localhost` only.
-To serve other machines, put HTTPS in front (the proxy stack below) and set `PM_PUBLIC_URL` to the https address.
+To serve other machines, put an HTTPS proxy on the host in front of `127.0.0.1:8090` (Caddy or nginx) and set
+`PM_PUBLIC_URL` to the https address. The proxy stack (`docker-compose.proxy.yml`) reaches `web` over `pm-net`, so it
+works with the three-stack layout, not with this one. Keep the port on `127.0.0.1`: clients must never reach it
+directly (see [Allowed addresses and proxies](#allowed-addresses-and-proxies)).
 
 - **First run:** the setup page asks for `SETUP_TOKEN`. Remove the token from `.env` afterwards only if you also
   change `NODE_ENV`; the API requires one in production.
@@ -69,7 +74,10 @@ docker compose -f docker-compose.db.yml -f docker-compose.db.dev.yml up -d
 - `.env` is git-ignored; only `.env.example` is committed.
 - Containers use `no-new-privileges`. Redis keeps no persistence because it holds only ephemeral data.
 - Any container on `pm-net` can reach Postgres, so only attach containers you trust. Per-stack networks can split this later.
-- Backups, restore tests and the audit key escrow are still to be written in `BACKUP-RECOVERY.md`.
+- Backups run from **Administration → Backups** (ADR-019, [BACKUP-RECOVERY.md](BACKUP-RECOVERY.md)). The API image carries
+  `postgresql16-client` for them; keep it at the database's major version. A run needs about twice the dump size free in
+  the API container's `/tmp`. Keep `AUDIT_HMAC_KEY` with the private backup key: a restore needs the same key. The same key seals two-step secrets
+  and backup destination credentials, so never change it.
 
 ## Optional: email
 
@@ -77,10 +85,13 @@ Set `SMTP_URL` and `SMTP_FROM` in `deploy/.env` (both or neither) and restart th
 
 ## Allowed addresses and proxies
 
-Settings → Security can restrict the whole app to a list of addresses or networks ([ADR-011](adr/011-organization-settings-and-branding.md)). The API sees the client's address through the proxies in front of it:
+Settings → Security can restrict the whole app to a list of addresses or networks ([ADR-011](adr/011-organization-settings-and-branding.md)). Sign-in limits and the audit log use the same address. The API reads it from `X-Forwarded-For`, so the rule is:
 
-- **All-in-one stack** (browser → web → API): `TRUST_PROXY_HOPS=1`. This is the default in `docker-compose.yml`.
-- **With the Caddy front** (browser → Caddy → web → API): set `TRUST_PROXY_HOPS=2`.
+- **The web container is a proxy too.** It appends the address connecting to it to `X-Forwarded-For` (`apps/web/server.mjs`), so the API always reads an entry the client did not write.
+- **`TRUST_PROXY_HOPS` is the web container plus every proxy in front of it** that appends to `X-Forwarded-For`.
+- **Web port reached directly** (browser → web → API, `docker-compose.yml`): `TRUST_PROXY_HOPS=1`, the default there. This is safe with `PM_BIND=0.0.0.0` too: whatever `X-Forwarded-For` a client sends, the API reads the address the web container saw.
+- **With one HTTPS proxy in front** (browser → Caddy or nginx → web → API, the proxy stack with `docker-compose.app.yml`): `TRUST_PROXY_HOPS=2`, the default in `docker-compose.app.yml`. Caddy replaces any `X-Forwarded-For` the client sent; nginx needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` (or `$remote_addr`).
+- **Too high is the dangerous mistake.** One hop more than there are proxies lets a client choose its address, which passes the allowed-address list and escapes the per-address sign-in limits. With a proxy in front, also keep the web port unpublished, so nobody can go around the proxy. One hop too few only makes every request look like it comes from the proxy.
 
 **If you locked yourself out:** set `IP_ALLOWLIST_DISABLED=true` for the API, restart it, fix the list in Settings → Security, then remove the variable and restart again.
 

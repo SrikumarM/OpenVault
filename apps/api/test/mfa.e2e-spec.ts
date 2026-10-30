@@ -104,4 +104,21 @@ describe("two-step verification", () => {
     await send("/auth/mfa/disable").send({ code: hotp(secret, stepAt() + 1) }).expect(204);
     await post("/auth/login").send({ email: km.email, authKey: km.authKey }).expect(200);
   }, 60_000);
+
+  it("limits code guesses per account at sign-in, not only per address", async () => {
+    const km = keyMaterial("owner@example.com");
+    await post("/setup").send(km).expect(201);
+    const res = await post("/auth/login").send({ email: km.email, authKey: km.authKey }).expect(200);
+    const send = (p: string) => post(p).set("Cookie", res.headers["set-cookie"] as unknown as string[]).set("x-csrf-token", res.body.csrfToken);
+    await send("/auth/step-up").send({ authKey: km.authKey }).expect(204);
+    await send("/auth/mfa/setup").expect(200);
+    const user = await prisma.user.findUniqueOrThrow({ where: { email: km.email } });
+    const secret = openSecret(config.AUDIT_HMAC_KEY, user.id, user.totpSecretEnc!);
+    await send("/auth/mfa/enable").send({ code: hotp(secret, stepAt()) }).expect(200); // the account's first code check
+
+    const login = (totp: string) => post("/auth/login").send({ email: km.email, authKey: km.authKey, totp });
+    for (let i = 0; i < 9; i++) await login("000000").expect(401);
+    // ten checks in five minutes: even the right code waits now
+    expect((await login(hotp(secret, stepAt() + 1)).expect(429)).body.error.code).toBe("RATE_LIMITED");
+  }, 60_000);
 });

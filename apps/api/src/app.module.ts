@@ -46,9 +46,12 @@ import { SetupController } from "./setup/setup.controller";
 import { SettingsController } from "./settings/settings.controller";
 import { SettingsService } from "./settings/settings.service";
 import { IpAllowlistGuard } from "./common/ip-allowlist.guard";
+import { BackupScheduler } from "./backups/backup-scheduler";
+import { BackupService } from "./backups/backup.service";
+import { BackupOAuthController, BackupsController } from "./backups/backups.controller";
 
 @Module({
-  controllers: [UsersController, AccountController, OverviewController, IconsController, ShareRulesController, HealthController, AuthzController, AuditController, SetupController, AuthController, MfaController, PasskeysController, EscrowController, SessionsController, RolesController, MeController, VaultsController, ItemsController, HistoryController, TemplatesController, AttachmentsController, NotificationsController, SharingController, ScopesController, TransferController, RegistrationController, SettingsController],
+  controllers: [UsersController, AccountController, OverviewController, IconsController, ShareRulesController, HealthController, AuthzController, AuditController, SetupController, AuthController, MfaController, PasskeysController, EscrowController, SessionsController, RolesController, MeController, VaultsController, ItemsController, HistoryController, TemplatesController, AttachmentsController, NotificationsController, SharingController, ScopesController, TransferController, RegistrationController, SettingsController, BackupsController, BackupOAuthController],
   providers: [
     { provide: APP_CONFIG, useFactory: () => loadConfig() },
     // the address allowlist first, so a refused network learns nothing else
@@ -60,6 +63,8 @@ import { IpAllowlistGuard } from "./common/ip-allowlist.guard";
     RedisService,
     AuditService,
     AuditForwarder,
+    BackupService,
+    BackupScheduler,
     MailService,
     TrashService,
     RbacService,

@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { Inject, Injectable } from "@nestjs/common";
+import { Injectable } from "@nestjs/common";
 import type { Session, User } from "@prisma/client";
-import { APP_CONFIG, type AppConfig } from "../common/config";
 import { PrismaService } from "../common/prisma.service";
 import { SettingsService } from "../settings/settings.service";
 
@@ -24,7 +23,6 @@ const hashToken = (token: string): string => createHash("sha256").update(token).
 export class SessionService {
   constructor(
     private readonly prisma: PrismaService,
-    @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly settings: SettingsService,
   ) {}
 
@@ -71,10 +69,6 @@ export class SessionService {
 
   async markStepUp(sessionId: string): Promise<void> {
     await this.prisma.session.update({ where: { id: sessionId }, data: { stepUpAt: new Date() } });
-  }
-
-  async revokeAllForUser(userId: string, endReason: EndReason): Promise<void> {
-    await this.prisma.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date(), endReason } });
   }
 
   async revoke(sessionId: string, endReason: EndReason): Promise<void> {

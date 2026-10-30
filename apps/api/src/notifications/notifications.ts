@@ -22,7 +22,8 @@ export type NotificationKind =
   | "escrow.disabled"
   | "escrow.enrolled"
   | "escrow.withdrawn"
-  | "escrow.recovery_issued";
+  | "escrow.recovery_issued"
+  | "backup.failed";
 
 /** Writes an in-app notification. Pass the surrounding transaction so it is atomic with the action. */
 export async function notify(

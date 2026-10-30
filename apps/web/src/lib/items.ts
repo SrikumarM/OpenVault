@@ -147,10 +147,6 @@ export async function loadVaultData(vault: OpenedVault): Promise<VaultData> {
   }
 }
 
-export async function fetchItems(vault: OpenedVault): Promise<Map<string, ItemRow>> {
-  return (await loadVaultData(vault)).items;
-}
-
 // ---- helpers shared by the vault page, the dashboard and export ----
 
 /** The template that applies in a folder: the nearest folder up the tree that has one, else the vault's. Mirrors the server. */

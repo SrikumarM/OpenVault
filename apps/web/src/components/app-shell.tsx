@@ -4,6 +4,7 @@ import { clsx } from "clsx";
 import {
   ArrowLeftRight,
   BadgeCheck,
+  DatabaseBackup,
   ChevronDown,
   ChevronRight,
   ChevronsLeft,
@@ -47,7 +48,7 @@ import { NewVaultDialogHost } from "./vault-nav";
 import { Button } from "./ui";
 
 /** The server names icons; anything this app does not know falls back to a dot. */
-const ICONS: Record<string, LucideIcon> = { CircleUserRound, LayoutDashboard, LayoutTemplate, Vault, Library, ArrowLeftRight, History, UsersRound, Settings, ShieldCheck, BadgeCheck, Wrench, Dices, Share2, Inbox, Send, Users };
+const ICONS: Record<string, LucideIcon> = { CircleUserRound, LayoutDashboard, LayoutTemplate, Vault, Library, ArrowLeftRight, History, UsersRound, Settings, ShieldCheck, BadgeCheck, DatabaseBackup, Wrench, Dices, Share2, Inbox, Send, Users };
 
 /** Only pages and headings are links; tabs and actions are for the page itself. */
 const isNav = (n: ManifestNode) => n.type === "MENU" || n.type === "SUBMENU";

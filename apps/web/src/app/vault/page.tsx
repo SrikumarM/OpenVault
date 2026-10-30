@@ -9,7 +9,6 @@ import {
   ArrowRightLeft,
   Check,
   ChevronDown,
-  Copy,
   CopyPlus,
   ExternalLink,
   Eye,
@@ -106,7 +105,7 @@ function primarySecret(row: ItemRow, tpl: TemplateDef | null): string {
 export default function VaultPage() {
   const router = useRouter();
   const { confirm, toast } = useDialogs();
-  const { status, account, vaults, email, adopt, reloadVaults, activeVault: active, lock } = useSession();
+  const { status, vaults, reloadVaults, activeVault: active, lock } = useSession();
   const libs = useLibraries();
   const [data, setData] = useState<VaultData>(noData);
   const [editing, setEditing] = useState<Editing | null>(null);

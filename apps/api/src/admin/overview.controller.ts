@@ -1,7 +1,6 @@
-import { Controller, Get, Inject, Req, UseGuards } from "@nestjs/common";
+import { Controller, Get, Req, UseGuards } from "@nestjs/common";
 import { AccessService } from "../access/access.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
-import { APP_CONFIG, type AppConfig } from "../common/config";
 import { PrismaService } from "../common/prisma.service";
 import { SettingsService } from "../settings/settings.service";
 import { onlineSince } from "./member-rows";
@@ -18,7 +17,6 @@ export class OverviewController {
   constructor(
     private readonly prisma: PrismaService,
     private readonly access: AccessService,
-    @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly settings: SettingsService,
   ) {}
 

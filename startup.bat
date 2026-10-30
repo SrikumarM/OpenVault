@@ -55,7 +55,6 @@ call %PNPM% install --frozen-lockfile
 if errorlevel 1 exit /b 1
 
 echo [3/5] Building shared packages...
-call %PNPM% --filter @pm/shared-types build
 call %PNPM% --filter @pm/validation build
 call %PNPM% --filter @pm/authorization build
 call %PNPM% --filter @pm/crypto build

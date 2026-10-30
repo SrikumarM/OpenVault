@@ -198,8 +198,6 @@ export async function rewrapGoverned(ring: Keyring, g: Governed, toKey: Uint8Arr
   };
 }
 
-export const randomScopeKeyId = (): string => crypto.randomUUID();
-
 // ---- moving an item to another vault ----
 
 /** The small keys of one item, as the server lists them (`GET /items/:id/keys`). */

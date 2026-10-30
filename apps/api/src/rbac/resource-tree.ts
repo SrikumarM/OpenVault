@@ -89,6 +89,12 @@ export const RESOURCE_TREE: ResourceDef[] = [
   action("admin.users", "rules_read", "See people's rules and check their access", "permission.read", "ORG", "VIEW"),
   action("admin.users", "rules_add", "Add rules for people", "permission.assign", "ORG"),
   action("admin.users", "rules_remove", "Remove people's rules", "permission.revoke", "ORG"),
+  // Database backups (ADR-019): jobs, retention, destinations, encryption keys and the history of runs.
+  { key: "admin.backups", parent: "admin", type: "SUBMENU", label: "Backups", route: "/backups", icon: "DatabaseBackup", permission: "backup.menu.view" },
+  action("admin.backups", "read", "See backup jobs, destinations, keys and history", "backup.read", "ORG", "VIEW"),
+  action("admin.backups", "run", "Run a backup now", "backup.run", "ORG"),
+  action("admin.backups", "manage", "Create, change, pause and delete backup jobs, retention, destinations and keys", "backup.manage", "ORG"),
+  action("admin.backups", "download", "Download backup files", "backup.download", "ORG"),
   { key: "admin.roles", parent: "admin", type: "SUBMENU", label: "Roles", route: "/access/roles", icon: "BadgeCheck", permission: "role.read" },
   action("admin.roles", "create", "Create roles", "role.create", "ORG"),
   action("admin.roles", "update", "Change roles", "role.update", "ORG"),

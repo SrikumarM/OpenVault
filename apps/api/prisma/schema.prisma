@@ -41,6 +41,8 @@ model InstanceSettings {
   settings            Json     @default("{}")
   // The logo picture, when one was uploaded for it (PNG, checked like the organization's icons).
   logo                Bytes?
+  // HMAC of a constant under AUDIT_HMAC_KEY, so a restore can tell a backup made under a different key (ADR-019).
+  keyCheck            String?
   updatedAt           DateTime @updatedAt
 }
 
@@ -599,4 +601,144 @@ model ShareRuleItem {
 
   @@id([ruleId, itemId])
   @@index([itemId])
+}
+
+// ---- Database backups (ADR-019). Instance-wide: one dump holds every organization. ----
+
+enum BackupDestinationKind {
+  S3
+  GDRIVE
+  ONEDRIVE
+}
+
+enum BackupDestinationStatus {
+  READY
+  NEEDS_AUTH
+  ERROR
+}
+
+enum BackupSuffix {
+  TIMESTAMP
+  UNIQUE
+  TIMESTAMP_UNIQUE
+}
+
+enum BackupTrigger {
+  SCHEDULE
+  MANUAL
+  PRE_RESTORE
+}
+
+enum BackupRunStatus {
+  RUNNING
+  SUCCESS
+  FAILED
+}
+
+// Where backup files go. `config` is not secret (bucket, region, folder); the credentials are sealed under
+// AUDIT_HMAC_KEY with the destination id as additional data, and the API never returns them.
+model BackupDestination {
+  id            String                  @id @default(uuid())
+  name          String                  @unique
+  kind          BackupDestinationKind
+  config        Json
+  secretsCt     Bytes?
+  status        BackupDestinationStatus @default(READY)
+  lastCheckedAt DateTime?
+  lastError     String?
+  createdById   String?
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+  jobs          BackupJob[]
+  runs          BackupRun[]
+}
+
+// An age public key (age1…) backups can be encrypted to. The private key is never sent to the server.
+model BackupKey {
+  id          String    @id @default(uuid())
+  name        String
+  recipient   String    @unique
+  fingerprint String
+  createdById String?
+  createdAt   DateTime  @default(now())
+  retiredAt   DateTime?
+}
+
+// A scheduled backup. `enabled = false` is paused.
+model BackupJob {
+  id              String            @id @default(uuid())
+  name            String            @unique
+  cron            String
+  timeZone        String
+  destinationId   String
+  destination     BackupDestination @relation(fields: [destinationId], references: [id], onDelete: Restrict)
+  fileName        String
+  suffix          BackupSuffix      @default(TIMESTAMP)
+  encrypt         Boolean           @default(false)
+  keyIds          String[]
+  enabled         Boolean           @default(true)
+  timeoutMinutes  Int               @default(60)
+  notifyOnFailure Boolean           @default(true)
+  nextRunAt       DateTime?
+  lastRunAt       DateTime?
+  lastStatus      BackupRunStatus?
+  createdById     String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  retention       BackupRetention[]
+  runs            BackupRun[]
+
+  @@index([enabled, nextRunAt])
+}
+
+// Deletes a job's older files from its destination. Only files recorded in BackupRun are ever touched.
+model BackupRetention {
+  id          String    @id @default(uuid())
+  name        String    @unique
+  jobId       String
+  job         BackupJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  keepLast    Int?
+  keepDays    Int?
+  keepDaily   Int?
+  keepWeekly  Int?
+  keepMonthly Int?
+  minKeep     Int       @default(3)
+  cron        String    @default("30 3 * * *")
+  enabled     Boolean   @default(true)
+  nextRunAt   DateTime?
+  lastRunAt   DateTime?
+  lastResult  Json?
+  createdById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([enabled, nextRunAt])
+}
+
+// One backup attempt and, when it worked, the file it left at the destination.
+model BackupRun {
+  id              String             @id @default(uuid())
+  jobId           String?
+  job             BackupJob?         @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  destinationId   String?
+  destination     BackupDestination? @relation(fields: [destinationId], references: [id], onDelete: SetNull)
+  trigger         BackupTrigger
+  status          BackupRunStatus    @default(RUNNING)
+  startedAt       DateTime           @default(now())
+  finishedAt      DateTime?
+  fileName        String?
+  remoteId        String?
+  sizeBytes       BigInt?
+  sha256          String?
+  encrypted       Boolean            @default(false)
+  keyFingerprints String[]
+  // The newest database migration in the dump, so a restore can refuse a backup newer than the code.
+  schemaVersion   String?
+  error           String?
+  triggeredById   String?
+  deletedAt       DateTime?
+  deletedBy       String? // "retention:<id>" or a user id
+
+  @@index([startedAt])
+  @@index([jobId, status, startedAt])
 }

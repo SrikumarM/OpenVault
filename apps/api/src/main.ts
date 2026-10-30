@@ -9,7 +9,9 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   // Set TRUST_PROXY_HOPS behind a reverse proxy so req.ip (rate limits, audit) is the real client.
-  if (process.env.TRUST_PROXY_HOPS) app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS));
+  if (config.TRUST_PROXY_HOPS !== undefined) app.set("trust proxy", config.TRUST_PROXY_HOPS);
+  // SIGTERM (docker stop) runs the shutdown hooks: the backup scheduler stops and connections close cleanly
+  app.enableShutdownHooks();
   configureApp(app);
   await app.listen(config.PORT);
 }

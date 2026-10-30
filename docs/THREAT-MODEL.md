@@ -150,7 +150,7 @@ Decision record: [ADR-011](adr/011-organization-settings-and-branding.md).
 - **Public settings.** Name, logo, theme, font, density, formats, clipboard seconds and the minimum password length are readable without signing in (the sign-in page needs them). The allowed origins and addresses are not.
 - **Minimum password length.** It is enforced in the browser only. The server never sees a password, so a modified client could choose a shorter one, as with the other password rules. The strength of the key derivation is still checked on the server.
 - **Allowed addresses.** A request from outside the list is refused before anything else, sign-in included. Things to know:
-  - The client address comes from the proxies the API trusts (`TRUST_PROXY_HOPS`). A wrong number either lets a forged `X-Forwarded-For` through (too many hops) or sees every request as the proxy (too few). Set it to the number of proxies in front of the API.
+  - The client address comes from the proxies the API trusts (`TRUST_PROXY_HOPS`). A wrong number either lets a forged `X-Forwarded-For` through (too many hops) or sees every request as the proxy (too few). The web container appends the address connecting to it, so it counts as one: `1` when clients reach the web port directly, `2` behind one HTTPS proxy. A client's own `X-Forwarded-For` then never decides the address. With a proxy in front, keep the web port unpublished so the proxy cannot be bypassed.
   - Saving a list without your own address is refused; `IP_ALLOWLIST_DISABLED=true` is the way back from a lock-out.
 - **Allowed origins.** A listed origin gets CORS answers with credentials and passes the Origin check, so a page there can act for a signed-in person who visits it. That page still needs the CSRF token, which only the app receives at sign-in. List only sites you control.
 - **Logo uploads.** Logos are redrawn in the browser and checked on the server like icons (PNG signature, size, dimensions), and served as `image/png` with `nosniff` and `default-src 'none'`.
@@ -166,3 +166,39 @@ Decision record: [ADR-012](adr/012-sign-in-protection.md).
 **Lockout abuse.** Someone who knows an email can lock that person out. Locks are short by default, administrators can unlock, and an organization can turn account locks off (0).
 
 **Shared addresses.** Many people behind one address share its limit.
+
+## Database backups
+
+Decision record: [ADR-019](adr/019-database-backups.md).
+
+**A backup is the whole database.** Vault data in it stays end-to-end encrypted; account metadata, the audit log and
+sealed secrets are not. Encrypt jobs to age keys the server does not hold, and keep the private keys offline.
+
+**Stolen destination credentials.** They are sealed under `AUDIT_HMAC_KEY` with the destination id as additional data,
+are never returned by the API, and should be limited to one bucket. A database dump alone does not open them.
+
+**Google Drive and OneDrive sign-in.**
+- **What is stored.** The refresh token is sealed with the client secret, as above.
+- **What it can reach.** The scopes reach only the files the app created (`drive.file`) or its app folder
+  (`Files.ReadWrite.AppFolder`), never the rest of the account.
+- **The callback.** It has no session. A single-use, 10-minute, 256-bit state authorizes it, and only someone holding
+  `backup.manage` with step-up can make one. The state also carries a PKCE verifier, so an intercepted code cannot be
+  redeemed without it.
+- **Redirects.** The callback only ever redirects to `WEB_ORIGIN`.
+- **A stolen refresh token.** Without the client secret it is useless. It ends when the account owner removes the
+  app's access.
+
+**A deleted or poisoned backup.** Retention deletes only files recorded for its job, never by listing the bucket, and
+keeps at least `minKeep`. It stops after a failed backup. Object-lock or versioning on the bucket protects against an
+attacker holding the storage credentials.
+
+**Overwriting a server in use.** The browser can restore only while setup is not complete. A server in use is restored
+from the command line, which makes a safety backup first. Every restore is checked before anything is replaced (the key
+opens the file, it is this app's dump, not newer than the code, same `AUDIT_HMAC_KEY`), and the replacement is one
+transaction.
+
+**The private key at a setup restore.** It is sent once, over the web port, to a server that has no data yet. It is
+used in memory for that request and never stored or logged. Prefer pasting it on the new server's own network.
+
+**Who may act.** Changing jobs and downloading files are critical and need step-up; everything is audited, including
+scheduled runs and each file retention deletes.

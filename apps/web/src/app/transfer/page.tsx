@@ -3,7 +3,7 @@
 import { decryptExport, encryptExport, encryptItem, type EncryptedExport, type OpenedVault } from "@pm/crypto";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { ArrowLeftRight, Plus } from "lucide-react";
+import { ArrowLeftRight } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { CreateVaultButton } from "@/components/vault-nav";
 import { Button, Card, EmptyState, ErrorText, Field, Notice, PageHeader, inputClass } from "@/components/ui";

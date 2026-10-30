@@ -7,6 +7,7 @@ import { matchItem, planSync } from "./share-rules";
 import { freeName, parseTemplateFile, toTemplateFile } from "./template-file";
 import { DEFAULT_LANDING, isLandingPath } from "./landing";
 import { isContent, permissionInfo } from "./permission-labels";
+import { describe as describeSchedule, fromCron, toCron } from "./backup-schedule";
 
 const wrapped = (kid: string) => encodePayload({ v: 1, alg: "A256GCM", kid, nonce: "n", ct: "c" });
 const folder = (id: string, parentId: string | null, name = id): FolderRow => ({ id, parentId, revision: 1, templateId: null, name }) as FolderRow;
@@ -136,5 +137,22 @@ describe("permissions in words", () => {
     expect(isContent("templates.export")).toBe(false);
     expect(permissionInfo("logs.manage_retention").label).toBe("Change the Data retention section");
     expect(permissionInfo("team.manage_members").label).toBe("Manage members");
+  });
+});
+
+describe("backup schedules (ADR-019)", () => {
+  it("turns the picked schedule into cron and back", () => {
+    for (const cron of ["15 * * * *", "0 2 * * *", "30 23 * * 0", "5 1 28 * *"]) expect(toCron(fromCron(cron))).toBe(cron);
+    expect(fromCron("0 2 * * 1")).toEqual({ kind: "weekly", weekday: 1, hour: 2, minute: 0 });
+    expect(fromCron("*/30 * * * *")).toEqual({ kind: "custom", cron: "*/30 * * * *" });
+    expect(fromCron("0 2 31 * *").kind).toBe("custom"); // day 31 is not in every month
+  });
+
+  it("describes a schedule in words", () => {
+    expect(describeSchedule("0 2 * * *")).toBe("Every day at 02:00");
+    expect(describeSchedule("0 * * * *")).toBe("Every hour, on the hour");
+    expect(describeSchedule("30 3 * * 0")).toBe("Every Sunday at 03:30");
+    expect(describeSchedule("0 4 1 * *")).toBe("Day 1 of every month at 04:00");
+    expect(describeSchedule("0 */6 * * *")).toBe("Custom: 0 */6 * * *");
   });
 });

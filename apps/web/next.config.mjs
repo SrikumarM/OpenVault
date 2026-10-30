@@ -10,6 +10,9 @@ export default {
   ...(process.env.PM_DEV_KEEP_PAGES ? { onDemandEntries: { maxInactiveAge: 60 * 60 * 1000, pagesBufferLength: 100 } } : {}),
   // The browser only talks to its own origin; Next forwards /api to the API. Cookies and the
   // Origin check therefore work without CORS.
+  // Next aborts a proxied request after 30 s without a byte from the API (its default). A restore from a backup
+  // (POST /setup/restore) answers only when it is done, so allow as long as its lock: 6 hours.
+  experimental: { proxyTimeout: 6 * 60 * 60 * 1000 },
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${API_ORIGIN}/api/:path*` }];
   },

@@ -76,6 +76,10 @@ Registered in code and seeded to the database. Format: `<resource>.<action>`. Ne
 | `logs.menu.view/read` | M | `logs.export` | H |
 | `logs.manage_retention/manage_storage` | C | `settings.registration.manage` | C |
 | `escrow.manage` | C | `escrow.recover_member` | C |
+| `backup.menu.view` | L | `backup.read` | M |
+| `backup.run` | H | `backup.manage/download` | C |
+
+Database backups (ADR-019) are instance-wide: one dump holds every organization. `backup.run`, `backup.manage` and `backup.download` need step-up. Owners hold all five; Admin gets menu, read and run; Auditor gets menu and read; an organization gives `backup.manage` or `backup.download` to a custom role.
 
 Naming decision: reveal and copy of a password use `item.reveal` / `item.copy` (field-specific: `custom_field.reveal` / `custom_field.copy`). There are no separate `password.*` permissions.
 

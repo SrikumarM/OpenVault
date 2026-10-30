@@ -22,6 +22,7 @@ Status: **Draft (Phase 0/1).** Source of truth: [apps/api/prisma/schema.prisma](
 | Audit | `AuditEvent` (indexes on `at`, `actorId`+`at`, `action`+`at` for the viewer's filters) |
 | Organization icons | `OrgIcon` (PNG, ≤ 32 KB, unique name per organization) |
 | Sharing rules | `ShareRule` (encrypted definition, plain recipients), `ShareRuleItem` (items a rule shared) |
+| Backups (ADR-019) | `BackupDestination` (credentials sealed in `secretsCt`), `BackupKey` (age public keys only), `BackupJob`, `BackupRetention`, `BackupRun` (one per attempt: file, size, SHA-256, key fingerprints, schema version, `deletedAt`/`deletedBy` when retention removed the file); `InstanceSettings.keyCheck` (HMAC of a constant under `AUDIT_HMAC_KEY`, so a restore can tell a backup made under another key) |
 | Organization settings | `InstanceSettings.settings` (JSON, by key from the registry in `@pm/validation`; missing = default) and `InstanceSettings.logo` (an uploaded logo, PNG) |
 
 ## Notes and open items

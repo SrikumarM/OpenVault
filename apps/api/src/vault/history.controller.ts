@@ -1,10 +1,9 @@
-import { Body, ConflictException, Controller, Delete, Get, HttpCode, Inject, NotFoundException, Param, Post, Req, UseGuards } from "@nestjs/common";
+import { Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, Post, Req, UseGuards } from "@nestjs/common";
 import { idSchema, restoreFolderSchema, restoreItemSchema, type RestoreFolderRequest, type RestoreItemRequest } from "@pm/validation";
 import { Prisma, type ItemVersion } from "@prisma/client";
 import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
-import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { nextSeq } from "./items.controller";
@@ -39,7 +38,6 @@ export class HistoryController {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly trash: TrashService,
-    @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly settings: SettingsService,
     private readonly scopes: ScopeService,
   ) {}

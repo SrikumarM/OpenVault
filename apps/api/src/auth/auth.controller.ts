@@ -64,7 +64,6 @@ import { FirstSignInService, live } from "./first-sign-in";
 import { MfaEnrollmentService } from "./mfa-enrollment";
 import { PasskeyService } from "./passkeys";
 import { SESSION_COOKIE, SESSION_TTL_MS, SessionService } from "./session.service";
-import { SettingsService } from "../settings/settings.service";
 import { SignInLimits } from "./sign-in-limits";
 import { TRUST_COOKIE, TrustedBrowsers } from "./trusted-browsers";
 
@@ -87,7 +86,6 @@ export class AuthController implements OnModuleInit {
     private readonly enrollment: MfaEnrollmentService,
     private readonly firstSignIn: FirstSignInService,
     private readonly access: AccessService,
-    private readonly settings: SettingsService,
     private readonly limits: SignInLimits,
     private readonly trusted: TrustedBrowsers,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -187,6 +185,8 @@ export class AuthController implements OnModuleInit {
           details: { methods: [...(user.totpEnabledAt ? ["totp"] : []), ...(hasPasskey ? ["passkey"] : [])] },
         });
       }
+      // per account, like every other code check: the address limit alone does not stop guessing from many addresses
+      if (!(await this.redis.allow(`mfa:${user.id}`, 10, 300))) throw tooMany();
       const second = body.passkey ? await this.passkeys.verifyLogin(user.id, body.passkey) : await checkSecondFactor(this.prisma, this.config, user, body.totp ?? "");
       if (!second) {
         await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "failure", ip: req.ip, detail: { reason: "mfa" } });
@@ -494,6 +494,7 @@ export class AuthController implements OnModuleInit {
         data: { kdfSalt: unb64(body.kdfSalt), kdfParams: body.kdfParams, ...vaultKdfColumns(body), authHash, wrappedAccountKey: unb64(body.wrappedAccountKey) },
       });
       await tx.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date(), endReason: "recovered" } });
+      await tx.trustedBrowser.deleteMany({ where: { userId: user.id } }); // trusted browsers ask for the code again (ADR-014)
       await notify(tx, user.id, "security.recovered");
       await this.audit.append({ actorId: user.id, action: "auth.recover", outcome: "success", ip: req.ip }, tx);
     });

@@ -35,12 +35,18 @@ const GROUP_OF: [string, string][] = [
   ["logs.", "Audit and logs"],
   ["audit.", "Audit and logs"],
   ["escrow.", "Recovery escrow"],
+  ["backup.", "Backups"],
 ];
 
 const LABELS: Record<string, string> = {
   "dashboard.view.own": "See Overview with your own figures",
   "dashboard.view.org": "See the organization's figures on Overview",
   "vault.menu.view": "See the Vaults menu",
+  "backup.menu.view": "See the Backups menu",
+  "backup.read": "See backup jobs, destinations, keys and history",
+  "backup.run": "Run a backup now",
+  "backup.manage": "Change backup jobs, retention, destinations and keys",
+  "backup.download": "Download backup files",
   "vault.create": "Create vaults",
   "vault.read": "Open vaults",
   "vault.update": "Rename and recolour vaults",

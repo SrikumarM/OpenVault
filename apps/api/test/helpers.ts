@@ -43,7 +43,7 @@ export async function resetState(app: INestApplication): Promise<void> {
   if (!dbName.endsWith("_test")) throw new Error(`Refusing to reset non-test database: ${dbName}`);
   const prisma = app.get(PrismaService);
   await prisma.$executeRawUnsafe(
-    'TRUNCATE "AuditEvent","Session","Device","Grant","KeyEnvelope","Item","Folder","Vault","Membership","Team","Role","Organization","Invitation","User","InstanceSettings" RESTART IDENTITY CASCADE',
+    'TRUNCATE "AuditEvent","Session","Device","Grant","KeyEnvelope","Item","Folder","Vault","Membership","Team","Role","Organization","Invitation","User","InstanceSettings","BackupRun","BackupRetention","BackupJob","BackupKey","BackupDestination" RESTART IDENTITY CASCADE',
   );
   // the organization's settings are cached for a few seconds: forget the previous test's
   app.get(SettingsService).invalidate();

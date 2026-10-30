@@ -74,7 +74,7 @@ describe("roles, permissions and the menu", () => {
     expect(keys(everyone.nodes)).not.toContain("admin");
 
     const full = await manifest(owner);
-    expect(routes(full.nodes)).toEqual(["/dashboard", "/vaults", "/vault", "/templates", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/audit", "/access/users", "/access/roles", "/settings", "/account"]);
+    expect(routes(full.nodes)).toEqual(["/dashboard", "/vaults", "/vault", "/templates", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/audit", "/access/users", "/backups", "/access/roles", "/settings", "/account"]);
     const admin = full.nodes.find((n) => n.key === "admin")!;
     expect(admin).toMatchObject({ route: null });
     expect(admin.children.map((c) => c.key)).toContain("admin.audit"); // the heading holds its pages
@@ -86,7 +86,7 @@ describe("roles, permissions and the menu", () => {
     await as(owner).send("put", `/members/${mia.userId}/roles`).send({ roleIds: [auditorId] }).expect(200);
     const after = await manifest(mia);
     expect(after.permVersion).toBeGreaterThan(before);
-    expect(routes(after.nodes)).toEqual(["/dashboard", "/vaults", "/vault", "/templates", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/audit", "/access/users", "/access/roles", "/settings", "/account"]);
+    expect(routes(after.nodes)).toEqual(["/dashboard", "/vaults", "/vault", "/templates", "/sharing", "/sharing/by-me", "/transfer", "/generator", "/audit", "/access/users", "/backups", "/access/roles", "/settings", "/account"]);
     expect(after.allowed).not.toContain("admin.roles.action.create"); // an auditor can look but not change
   });
 

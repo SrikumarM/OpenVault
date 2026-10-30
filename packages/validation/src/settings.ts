@@ -141,7 +141,6 @@ export const FONTS = [
   ["instrument-sans", "Instrument Sans", "Refined, slightly condensed"],
   ["system", "This device's font", "Whatever the operating system uses (Segoe UI, San Francisco…)"],
 ] as const;
-export type FontKey = (typeof FONTS)[number][0];
 
 /** Who may see a section of Settings without changing it (ADR-018). Changing a setting takes its own `permission`. */
 export const SECTION_VIEW: Readonly<Record<SettingSection, string>> = {
@@ -387,9 +386,6 @@ export const SETTINGS = [
     input: { kind: "number", min: 0, max: 1440, unit: "minutes", zeroLabel: "12 hours only" },
   }),
 ] as const;
-
-export type SettingKey = (typeof SETTINGS)[number]["key"];
-export const SETTING_KEYS = SETTINGS.map((s) => s.key) as SettingKey[];
 
 export function settingDef(key: string): SettingDef | undefined {
   return (SETTINGS as readonly SettingDef[]).find((s) => s.key === key);

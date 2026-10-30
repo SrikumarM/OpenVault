@@ -63,8 +63,9 @@ services:
       WEB_ORIGIN: ${PM_PUBLIC_URL:-http://localhost:8090}
       AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:?set in .env}
       SETUP_TOKEN: ${SETUP_TOKEN:?set in .env}
-      # Requests arrive through the web container, one hop.
-      TRUST_PROXY_HOPS: "1"
+      # The web container plus the proxies in front of it that append to X-Forwarded-For. The web container appends the
+      # address connecting to it: 1 when clients reach the web port directly, 2 behind one HTTPS proxy (docs/DEPLOYMENT.md).
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
       # Emergency switch for the allowed addresses of Settings → Security (set true in .env after a lock-out).
       IP_ALLOWLIST_DISABLED: ${IP_ALLOWLIST_DISABLED:-false}
       AUDIT_FORWARD_URL: ${AUDIT_FORWARD_URL:-}

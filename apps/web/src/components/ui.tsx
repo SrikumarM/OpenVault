@@ -250,22 +250,6 @@ export function TabStrip<T extends string>({ label, tabs, value, onChange }: { l
   );
 }
 
-/** A figure with a tinted icon tile, for overview screens. */
-export function StatCard({ label, value, detail, icon: Icon, tone = "brand" }: { label: string; value: ReactNode; detail?: string; icon: LucideIcon; tone?: keyof typeof badgeTones }) {
-  return (
-    <div className="surface flex items-start justify-between gap-3 p-5">
-      <div className="min-w-0">
-        <p className="text-[13px] font-semibold text-muted">{label}</p>
-        <p className="mt-1.5 text-[30px] font-extrabold leading-none tabular-nums tracking-tight">{value}</p>
-        {detail && <p className="mt-0.5 text-xs text-muted">{detail}</p>}
-      </div>
-      <span className={clsx("grid h-10 w-10 shrink-0 place-items-center rounded-xl", badgeTones[tone])}>
-        <Icon className="h-5 w-5" aria-hidden />
-      </span>
-    </div>
-  );
-}
-
 /** Page frame for the screens shown before sign-in. */
 export const Centered = ({ children }: { children: ReactNode }) => <AuthLayout>{children}</AuthLayout>;
 

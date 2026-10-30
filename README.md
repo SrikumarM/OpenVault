@@ -514,7 +514,6 @@ password-manager/
 â”‚   â”œâ”€â”€ crypto/
 â”‚   â”œâ”€â”€ authorization/
 â”‚   â”œâ”€â”€ validation/
-â”‚   â”œâ”€â”€ shared-types/
 â”‚   â”œâ”€â”€ api-client/
 â”‚   â””â”€â”€ importers/
 â”œâ”€â”€ prisma/             # schema.prisma, migrations/

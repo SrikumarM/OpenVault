@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   NotFoundException,
@@ -32,6 +33,13 @@ export class AuthzController {
     private readonly access: AccessService,
     private readonly audit: AuditService,
   ) {}
+
+  /** Like the people list: only an owner may set rules for another owner, so nobody else can deny an owner their own access. */
+  private async checkOwner(orgId: string, me: string, target: { isOwner: boolean }): Promise<void> {
+    if (!target.isOwner) return;
+    const mine = await this.prisma.membership.findFirst({ where: { orgId, userId: me }, select: { isOwner: true } });
+    if (!mine?.isOwner) throw new ForbiddenException({ code: "OWNER_PROTECTED", message: "Only an owner can change another owner" });
+  }
 
   @Get("permissions")
   permissions() {
@@ -91,6 +99,7 @@ export class AuthzController {
 
     const target = await this.prisma.membership.findFirst({ where: { orgId, userId: body.userId } });
     if (!target) throw notFound();
+    await this.checkOwner(orgId, me, target);
 
     let scopeId: string;
     if (body.scopeType === "organization") {
@@ -143,6 +152,7 @@ export class AuthzController {
     const orgId = await this.access.requireOrg(me, "permission.assign", req.session.stepUpAt);
     const target = await this.prisma.membership.findFirst({ where: { orgId, userId: body.userId } });
     if (!target) throw notFound();
+    await this.checkOwner(orgId, me, target);
     const wanted = [...new Set(body.permissions)];
     for (const p of wanted) {
       if (!isPermission(p)) throw new BadRequestException({ code: "INVALID_PERMISSION", message: `Unknown permission: ${p}` });

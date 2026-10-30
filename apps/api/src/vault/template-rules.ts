@@ -20,13 +20,3 @@ export async function assertVaultTemplate(db: Db, vaultId: string, templateId: s
   if (!templateId) return;
   if (!(await db.template.findFirst({ where: { id: templateId, vaultId, deletedAt: null }, select: { id: true } }))) throw templateMissing();
 }
-
-/** The folder and every folder below it, deleted or not (binned folders still hold binned items). */
-export async function subtreeFolderIds(db: Db, vaultId: string, rootId: string): Promise<string[]> {
-  const ids = [rootId];
-  for (let i = 0; i < ids.length && ids.length < 5000; i++) {
-    const kids = await db.folder.findMany({ where: { vaultId, parentId: ids[i]! }, select: { id: true } });
-    for (const k of kids) if (!ids.includes(k.id)) ids.push(k.id);
-  }
-  return ids;
-}

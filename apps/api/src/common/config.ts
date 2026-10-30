@@ -37,6 +37,11 @@ const schema = z
     TRASH_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(30),
     /** Emergency switch: ignore the organization's allowed-address list (Settings → Security), e.g. after a lock-out. */
     IP_ALLOWLIST_DISABLED: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
+    /**
+     * Proxies in front of the web container that write X-Forwarded-For (Caddy, nginx). The web container adds no entry
+     * of its own, so it does not count. Unset trusts no header: every client is seen as the web container.
+     */
+    TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).optional(),
   })
   .refine((c) => !!c.SMTP_URL === !!c.SMTP_FROM, {
     path: ["SMTP_URL"],

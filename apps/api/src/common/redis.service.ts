@@ -16,9 +16,11 @@ export class RedisService implements OnModuleDestroy {
    */
   async allow(key: string, limit: number, windowSeconds: number): Promise<boolean> {
     const k = `rl:${key}`;
-    const count = await this.client.incr(k);
-    if (count === 1) await this.client.expire(k, windowSeconds);
-    return count <= limit;
+    // one transaction, and NX keeps the first window: a counter can never be left without its expiry
+    const res = await this.client.multi().incr(k).expire(k, windowSeconds, "NX").exec();
+    const [err, count] = res?.[0] ?? [new Error("rate limit transaction aborted"), 0];
+    if (err) throw err;
+    return (count as number) <= limit;
   }
 
   async onModuleDestroy(): Promise<void> {
