@@ -239,7 +239,8 @@ export class BackupsController {
       const was = d.config as { endpoint?: string; bucket?: string };
       if (next.bucket !== was.bucket || (next.endpoint ?? "") !== (was.endpoint ?? "")) {
         // the history records object names only: in another bucket, retention and download would miss every file
-        if (await this.prisma.backupRun.count({ where: { destinationId: id, status: "SUCCESS", deletedAt: null } })) {
+        // a run still uploading lands in the old bucket, then records SUCCESS here
+        if (await this.prisma.backupRun.count({ where: { destinationId: id, status: { in: ["SUCCESS", "RUNNING"] }, deletedAt: null } })) {
           throw new ConflictException({ code: "IN_USE", message: "Backups are stored in this bucket: add a new destination for another bucket" });
         }
       }
@@ -719,7 +720,8 @@ export class BackupOAuthController {
       try {
         const secrets = this.backups.openSecrets<OAuthSecrets>(d);
         const tokens = await exchange(p, secrets, q.code, redirectUri(this.config.WEB_ORIGIN), state.verifier);
-        await this.backups.saveRefreshToken(d, secrets, tokens.refresh_token);
+        // the destination's credentials changed during the sign-in (an edit, or a run renewing its token): this sign-in was not kept
+        if (!(await this.backups.saveRefreshToken(d, secrets, tokens.refresh_token))) throw new Error("The destination changed during the sign-in. Use Connect again.");
         error = await this.backups.check(await this.prisma.backupDestination.findUniqueOrThrow({ where: { id: d.id } }));
       } catch (e) {
         error = short(e);

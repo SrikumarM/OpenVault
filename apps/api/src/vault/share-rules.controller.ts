@@ -146,6 +146,8 @@ export class ShareRulesController {
   async sync(@Param("id", new ZodPipe(idSchema)) id: string, @Body(new ZodPipe(shareRuleSyncSchema)) body: ShareRuleSyncRequest, @Req() req: AuthedRequest) {
     const me = req.session.userId;
     const rule = await this.mine(me, id);
+    // Someone who lost the vault (or the right to share in it) no longer shares through the rule.
+    await this.access.require(me, rule.vaultId, "sharing.create");
     // Only live items of that vault can be recorded.
     const live = body.added.length ? await this.prisma.item.findMany({ where: { id: { in: body.added }, vaultId: rule.vaultId, deletedAt: null }, select: { id: true } }) : [];
     return this.prisma.$transaction(async (tx) => {

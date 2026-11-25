@@ -156,11 +156,12 @@ export class VaultsController {
     const userId = req.session.userId;
     await this.access.require(userId, id, "vault.update");
     await this.prisma.$transaction(async (tx) => {
+      // Written first: the row lock waits out a rotation in progress, so the check below sees its new key.
+      await tx.vault.update({ where: { id }, data: { metaCt: unb64(body.metaCt), revision: { increment: 1 } } });
       const max = await tx.keyEnvelope.aggregate({ where: { vaultId: id }, _max: { keyVersion: true } });
       if (body.keyVersion !== (max._max.keyVersion ?? 0)) {
         throw new ConflictException({ code: "KEY_VERSION_STALE", message: "The vault key was rotated; reload and retry" });
       }
-      await tx.vault.update({ where: { id }, data: { metaCt: unb64(body.metaCt), revision: { increment: 1 } } });
       await this.audit.append({ actorId: userId, action: "vault.rename", resource: `vault:${id}`, outcome: "success", ip: req.ip }, tx);
     });
     return { id };

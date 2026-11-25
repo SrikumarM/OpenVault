@@ -18,9 +18,11 @@ const bad = () => new UnauthorizedException({ code: "INVALID_CODE", message: "In
 export async function checkSecondFactor(
   prisma: PrismaService,
   config: AppConfig,
-  user: { id: string; totpSecretEnc: Uint8Array | null; totpLastStep: number | null; backupCodeHashes: unknown },
+  user: { id: string; totpEnabledAt: Date | null; totpSecretEnc: Uint8Array | null; totpLastStep: number | null; backupCodeHashes: unknown },
   code: string,
 ): Promise<boolean> {
+  // A secret that is only pending (setup started, never confirmed) is not a second factor, and neither are its codes.
+  if (!user.totpEnabledAt) return false;
   if (user.totpSecretEnc) {
     const step = verifyTotp(openSecret(config.AUDIT_HMAC_KEY, user.id, user.totpSecretEnc), code, user.totpLastStep);
     if (step !== null) {
@@ -85,7 +87,9 @@ export class MfaController {
     const u = req.session.user;
     if (u.totpEnabledAt) throw new BadRequestException({ code: "MFA_ALREADY_ENABLED", message: "Two-step verification is already on" });
     const secret = newTotpSecret();
-    await this.prisma.user.update({ where: { id: u.id }, data: { totpSecretEnc: sealSecret(this.config.AUDIT_HMAC_KEY, u.id, secret), totpLastStep: null } });
+    // conditional: an enable finishing meanwhile keeps the secret the person's app now uses
+    const { count } = await this.prisma.user.updateMany({ where: { id: u.id, totpEnabledAt: null }, data: { totpSecretEnc: sealSecret(this.config.AUDIT_HMAC_KEY, u.id, secret), totpLastStep: null } });
+    if (count !== 1) throw new BadRequestException({ code: "MFA_ALREADY_ENABLED", message: "Two-step verification is already on" });
     return { secret: base32(secret), otpauthUri: otpauthUri("Open Vault", u.email, secret) };
   }
 
@@ -100,7 +104,9 @@ export class MfaController {
     if (step === null) throw bad();
     const { codes, hashes } = newBackupCodes();
     await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: u.id }, data: { totpEnabledAt: new Date(), totpLastStep: step, backupCodeHashes: hashes } });
+      // only the pending secret this code was checked against, once: a second enable would hand out backup codes that do not work
+      const { count } = await tx.user.updateMany({ where: { id: u.id, totpEnabledAt: null, totpSecretEnc: u.totpSecretEnc }, data: { totpEnabledAt: new Date(), totpLastStep: step, backupCodeHashes: hashes } });
+      if (count !== 1) throw new BadRequestException({ code: "MFA_NOT_PENDING", message: "Start setup first" });
       await notify(tx, u.id, "security.mfa_enabled");
       await this.audit.append({ actorId: u.id, action: "auth.mfa_enable", outcome: "success", ip: req.ip }, tx);
     });

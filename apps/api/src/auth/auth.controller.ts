@@ -70,6 +70,7 @@ import { TRUST_COOKIE, TrustedBrowsers } from "./trusted-browsers";
 const DEFAULT_KDF = { alg: "argon2id", m: 65536, t: 3, p: 1 } as const;
 const b64 = (x: Uint8Array | null): string | null => (x ? Buffer.from(x).toString("base64url") : null);
 const passkeyTicketKey = (ticket: string) => `passkey-mfa:${createHash("sha256").update(ticket).digest("hex")}`;
+const trustOfferKey = (csrfToken: string) => `trust-offer:${createHash("sha256").update(csrfToken).digest("hex")}`;
 const tooMany = () => new HttpException({ code: "RATE_LIMITED", message: "Too many requests" }, 429);
 
 @Controller("auth")
@@ -177,7 +178,9 @@ export class AuthController implements OnModuleInit {
     const hasPasskey = (await this.passkeys.count(user.id)) > 0;
     // A browser this person trusted after a password and a code before (ADR-014): the password is enough there.
     const trusted = (user.totpEnabledAt || hasPasskey) && !body.totp && !body.passkey && (await this.trusted.isTrusted(req, user.id));
-    if ((user.totpEnabledAt || hasPasskey) && !trusted) {
+    // whether a second factor was actually checked here: only then may this browser be trusted
+    const checked = !!(user.totpEnabledAt || hasPasskey) && !trusted;
+    if (checked) {
       if (!body.totp && !body.passkey) {
         throw new UnauthorizedException({
           code: "MFA_REQUIRED",
@@ -192,20 +195,26 @@ export class AuthController implements OnModuleInit {
         await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "failure", ip: req.ip, detail: { reason: "mfa" } });
         throw new UnauthorizedException({ code: "INVALID_CODE", message: "Invalid verification code" });
       }
-    } else if (this.config.MFA_REQUIRED) {
+    } else if (!user.totpEnabledAt && !hasPasskey && this.config.MFA_REQUIRED) {
       // Right password, but no second factor yet: set one up now. No session until a code from the app proves it works.
       const enroll = await this.enrollment.issue(user);
       throw new ForbiddenException({ code: "MFA_ENROLLMENT_REQUIRED", message: "Set up two-step verification to continue", details: enroll });
     }
 
-    return { ...(await this.startSession(user, req, res, trusted ? { trustedBrowser: "yes" } : undefined)), ...(await this.trustOffer(!!(body.totp || body.passkey))) };
+    const session = await this.startSession(user, req, res, trusted ? { trustedBrowser: "yes" } : undefined);
+    return { ...session, ...(await this.trustOffer(checked, session.csrfToken)) };
   }
 
-  /** After a sign-in with a second factor: may this browser be trusted, and for how long (the app asks). */
-  private async trustOffer(secondFactorUsed: boolean): Promise<{ trustOffer?: { days: number } }> {
+  /**
+   * After a sign-in with a second factor: may this browser be trusted, and for how long (the app asks). The offer is
+   * remembered for that session for 10 minutes, so a sign-in without the code (a trusted browser) cannot renew its trust.
+   */
+  private async trustOffer(secondFactorUsed: boolean, csrfToken: string): Promise<{ trustOffer?: { days: number } }> {
     if (!secondFactorUsed) return {};
     const days = await this.trusted.days();
-    return days > 0 ? { trustOffer: { days } } : {};
+    if (days <= 0) return {};
+    await this.redis.client.set(trustOfferKey(csrfToken), "1", "EX", 10 * 60);
+    return { trustOffer: { days } };
   }
 
   /**
@@ -216,8 +225,7 @@ export class AuthController implements OnModuleInit {
   @HttpCode(200)
   @UseGuards(SessionGuard)
   async trustBrowser(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
-    const session = await this.prisma.session.findUnique({ where: { id: req.session.id }, select: { createdAt: true } });
-    if (!session || Date.now() - session.createdAt.getTime() > 10 * 60_000) throw new ForbiddenException({ code: "TOO_LATE", message: "Sign in again to trust this browser" });
+    if (!(await this.redis.client.getdel(trustOfferKey(req.session.csrfSecret)))) throw new ForbiddenException({ code: "TOO_LATE", message: "Sign in again to trust this browser" });
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: req.session.userId } });
     if (!user.totpEnabledAt && !(await this.passkeys.count(user.id))) throw new BadRequestException({ code: "NO_SECOND_FACTOR", message: "There is no two-step verification to skip" });
     const done = await this.trusted.trust(req, res, user.id);
@@ -335,14 +343,17 @@ export class AuthController implements OnModuleInit {
     const { userId, credentialId } = JSON.parse(raw) as { userId: string; credentialId: string };
     if (!(await this.redis.allow(`mfa:${userId}`, 10, 300))) throw tooMany();
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    // suspended since the passkey step: no session, like every other way in
+    if (user.status !== "ACTIVE") throw new UnauthorizedException({ code: "TICKET_EXPIRED", message: "That took too long. Sign in with your passkey again." });
     if (!(await checkSecondFactor(this.prisma, this.config, user, body.totp))) {
       await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "failure", ip: req.ip, detail: { method: "passkey", reason: "mfa" } });
       throw new UnauthorizedException({ code: "INVALID_CODE", message: "Invalid verification code" });
     }
-    await this.redis.client.del(passkeyTicketKey(body.ticket));
+    // single use: of two requests with good codes (an app code and a backup code), only one starts a session
+    if ((await this.redis.client.del(passkeyTicketKey(body.ticket))) !== 1) throw new UnauthorizedException({ code: "TICKET_EXPIRED", message: "That took too long. Sign in with your passkey again." });
     const credential = await this.prisma.webAuthnCredential.findFirstOrThrow({ where: { userId, credentialId } });
     const session = await this.startSession(user, req, res, { method: "passkey" });
-    return { ...session, passkey: { credentialId, envelope: b64(credential.prfEnvelope) }, ...(await this.trustOffer(true)) };
+    return { ...session, passkey: { credentialId, envelope: b64(credential.prfEnvelope) }, ...(await this.trustOffer(true, session.csrfToken)) };
   }
 
   /**

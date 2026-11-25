@@ -154,8 +154,10 @@ export class BackupService implements OnModuleInit {
       saveRefreshToken: async (refreshToken) => {
         current = (await this.saveRefreshToken({ id: d.id, secretsCt: current }, secrets, refreshToken)) ?? current;
       },
+      // only while the destination still has the settings this storage was made with: a refused stale sign-in (a long
+      // run, or an edit being tested before it is saved) must not mark a destination that works since as "Needs sign-in"
       needsAuth: async (message) => {
-        await this.prisma.backupDestination.updateMany({ where: { id: d.id }, data: { status: "NEEDS_AUTH", lastError: message.slice(0, 300), lastCheckedAt: new Date() } });
+        await this.prisma.backupDestination.updateMany({ where: { id: d.id, secretsCt: current, config: { equals: d.config as Prisma.InputJsonValue } }, data: { status: "NEEDS_AUTH", lastError: message.slice(0, 300), lastCheckedAt: new Date() } });
       },
     };
     return d.kind === "GDRIVE" ? new GoogleDriveStorage(d.config as GDriveConfig, secrets, hooks) : new OneDriveStorage(d.config as OneDriveConfig, secrets, hooks);

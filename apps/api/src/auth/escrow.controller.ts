@@ -66,10 +66,12 @@ export class EscrowController {
     const org = await this.prisma.organization.findUniqueOrThrow({ where: { id: orgId } });
     if (org.escrowPublicKey) throw new ConflictException({ code: "ESCROW_ALREADY_ENABLED", message: "Escrow is already enabled" });
     await this.prisma.$transaction(async (tx) => {
-      await tx.organization.update({
-        where: { id: orgId },
+      // conditional: of two administrators enabling at once, the second must not replace the key members enrol to
+      const { count } = await tx.organization.updateMany({
+        where: { id: orgId, escrowPublicKey: null },
         data: { escrowPublicKey: unb64(body.publicKey), escrowFingerprint: body.fingerprint, escrowEnabledAt: new Date() },
       });
+      if (count !== 1) throw new ConflictException({ code: "ESCROW_ALREADY_ENABLED", message: "Escrow is already enabled" });
       for (const m of await tx.membership.findMany({ where: { orgId, suspendedAt: null }, select: { userId: true } })) {
         await notify(tx, m.userId, "escrow.enabled", { fingerprint: body.fingerprint });
       }

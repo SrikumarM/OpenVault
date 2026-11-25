@@ -34,8 +34,12 @@ export class AuthzController {
     private readonly audit: AuditService,
   ) {}
 
-  /** Like the people list: only an owner may set rules for another owner, so nobody else can deny an owner their own access. */
-  private async checkOwner(orgId: string, me: string, target: { isOwner: boolean }): Promise<void> {
+  /**
+   * Like the people list: nobody sets or removes their own rules (lifting a Deny that stops you would be giving yourself
+   * more), and only an owner may change rules for another owner, so nobody else can deny an owner their own access.
+   */
+  private async checkTarget(orgId: string, me: string, target: { userId: string; isOwner: boolean }): Promise<void> {
+    if (target.userId === me) throw new BadRequestException({ code: "NOT_SELF", message: "Ask another administrator to change your own rules" });
     if (!target.isOwner) return;
     const mine = await this.prisma.membership.findFirst({ where: { orgId, userId: me }, select: { isOwner: true } });
     if (!mine?.isOwner) throw new ForbiddenException({ code: "OWNER_PROTECTED", message: "Only an owner can change another owner" });
@@ -99,7 +103,6 @@ export class AuthzController {
 
     const target = await this.prisma.membership.findFirst({ where: { orgId, userId: body.userId } });
     if (!target) throw notFound();
-    await this.checkOwner(orgId, me, target);
 
     let scopeId: string;
     if (body.scopeType === "organization") {
@@ -119,6 +122,8 @@ export class AuthzController {
       await this.access.requireOrg(me, body.permission, req.session.stepUpAt);
     }
 
+    // after the escalation check, so asking yourself for more still answers as escalation
+    await this.checkTarget(orgId, me, target);
     const grant = await this.prisma.$transaction(async (tx) => {
       const g = await tx.grant.create({
         data: {
@@ -152,7 +157,6 @@ export class AuthzController {
     const orgId = await this.access.requireOrg(me, "permission.assign", req.session.stepUpAt);
     const target = await this.prisma.membership.findFirst({ where: { orgId, userId: body.userId } });
     if (!target) throw notFound();
-    await this.checkOwner(orgId, me, target);
     const wanted = [...new Set(body.permissions)];
     for (const p of wanted) {
       if (!isPermission(p)) throw new BadRequestException({ code: "INVALID_PERMISSION", message: `Unknown permission: ${p}` });
@@ -161,6 +165,7 @@ export class AuthzController {
         await this.access.requireOrg(me, p, req.session.stepUpAt); // no escalation
       }
     }
+    await this.checkTarget(orgId, me, target);
     const existing = new Set(
       (await this.prisma.grant.findMany({ where: { userId: body.userId, effect: body.effect, scopeType: "organization", scopeId: orgId, permission: { in: wanted } }, select: { permission: true } })).map((g) => g.permission),
     );
@@ -185,9 +190,10 @@ export class AuthzController {
     const me = req.session.userId;
     const orgId = await this.access.requireOrg(me, "permission.revoke", req.session.stepUpAt);
     const grants = await this.prisma.grant.findMany({ where: { id: { in: [...new Set(body.ids)] } } });
-    const members = new Set((await this.prisma.membership.findMany({ where: { orgId, userId: { in: grants.map((g) => g.userId) } }, select: { userId: true } })).map((m) => m.userId));
+    const members = new Map((await this.prisma.membership.findMany({ where: { orgId, userId: { in: grants.map((g) => g.userId) } }, select: { userId: true, isOwner: true } })).map((m) => [m.userId, m] as const));
     const mine = grants.filter((g) => members.has(g.userId));
     if (mine.length !== new Set(body.ids).size) throw notFound();
+    for (const m of members.values()) await this.checkTarget(orgId, me, m);
     await this.prisma.$transaction(async (tx) => {
       await tx.grant.deleteMany({ where: { id: { in: mine.map((g) => g.id) } } });
       for (const userId of new Set(mine.map((g) => g.userId))) await tx.user.update({ where: { id: userId }, data: { permVersion: { increment: 1 } } });
@@ -206,6 +212,7 @@ export class AuthzController {
     const grant = await this.prisma.grant.findUnique({ where: { id } });
     const member = grant ? await this.prisma.membership.findFirst({ where: { orgId, userId: grant.userId } }) : null;
     if (!grant || !member) throw notFound();
+    await this.checkTarget(orgId, me, member);
     await this.prisma.$transaction(async (tx) => {
       await tx.grant.delete({ where: { id } });
       await tx.user.update({ where: { id: grant.userId }, data: { permVersion: { increment: 1 } } });

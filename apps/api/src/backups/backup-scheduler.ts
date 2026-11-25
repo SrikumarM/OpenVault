@@ -64,7 +64,8 @@ export class BackupScheduler implements OnModuleInit, OnModuleDestroy {
       try {
         const next = nextRun(job.cron, job.timeZone, now);
         if (!job.nextRunAt) {
-          await this.prisma.backupJob.update({ where: { id: job.id }, data: { nextRunAt: next } });
+          // conditional: a job paused since it was read keeps no next run
+          await this.prisma.backupJob.updateMany({ where: { id: job.id, enabled: true, nextRunAt: null }, data: { nextRunAt: next } });
           continue;
         }
         const release = await this.claim(`job:${job.id}`, (job.timeoutMinutes + 5) * 60_000);
@@ -90,7 +91,7 @@ export class BackupScheduler implements OnModuleInit, OnModuleDestroy {
       try {
         const next = nextRun(p.cron, p.job.timeZone, now);
         if (!p.nextRunAt) {
-          await this.prisma.backupRetention.update({ where: { id: p.id }, data: { nextRunAt: next } });
+          await this.prisma.backupRetention.updateMany({ where: { id: p.id, enabled: true, nextRunAt: null }, data: { nextRunAt: next } });
           continue;
         }
         // a run still uploading is not SUCCESS yet, so retention never sees its file

@@ -199,7 +199,8 @@ export class UsersController {
     if (m.isOwner) throw new ConflictException({ code: "OWNER_PROTECTED", message: "An owner cannot be suspended" });
     await this.prisma.$transaction(async (tx) => {
       await tx.membership.update({ where: { id: m.id }, data: { suspendedAt: new Date() } });
-      if (m.user.status === "ACTIVE") await tx.user.update({ where: { id: m.userId }, data: { status: "SUSPENDED" } });
+      // Someone who has not joined yet too: their temporary password or activation link must not let them in meanwhile.
+      if (m.user.status !== "SUSPENDED") await tx.user.update({ where: { id: m.userId }, data: { status: "SUSPENDED" } });
       await tx.session.updateMany({ where: { userId: m.userId, revokedAt: null }, data: { revokedAt: new Date(), endReason: "suspended" } });
       await tx.trustedBrowser.deleteMany({ where: { userId: m.userId } });
       await this.audit.append({ actorId: me, action: "member.suspend", resource: `user:${m.userId}`, outcome: "success", ip: req.ip }, tx);

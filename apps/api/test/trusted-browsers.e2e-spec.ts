@@ -59,6 +59,16 @@ describe("trusted browsers", () => {
     const again = await login({}, trust).expect(200);
     expect(again.body.trustOffer).toBeUndefined();
     expect((await login().expect(401)).body.error.code).toBe("MFA_REQUIRED");
+    // where the organization requires two-step too: the trusted browser signs in, and is not sent to set up the app
+    // again, which used to replace the secret the person's app uses
+    const required = config.MFA_REQUIRED;
+    config.MFA_REQUIRED = true;
+    try {
+      await login({}, trust).expect(200);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).totpSecretEnc).toEqual(user.totpSecretEnc);
+    } finally {
+      config.MFA_REQUIRED = required;
+    }
     // the password is still checked on a trusted browser
     expect((await post("/auth/login").set("Cookie", trust).send({ email: km.email, authKey: keyMaterial("x@example.com").authKey }).expect(401)).body.error.code).toBe("INVALID_CREDENTIALS");
 

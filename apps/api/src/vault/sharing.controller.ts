@@ -140,13 +140,14 @@ export class SharingController {
       throw new ConflictException({ code: "KEY_CHANGED", message: "The recipient's key changed; verify it again" });
     }
 
-    const current = await this.prisma.keyEnvelope.aggregate({ where: { vaultId: id }, _max: { keyVersion: true } });
-    if (body.keyVersion !== current._max.keyVersion) {
-      throw new ConflictException({ code: "KEY_VERSION_STALE", message: "The vault key was rotated; reload and retry" });
-    }
-
     try {
       await this.prisma.$transaction(async (tx) => {
+        // Under the vault lock: a rotation finishing meanwhile would leave this envelope on a key nobody uses any more.
+        await lockVault(tx, id);
+        const current = await tx.keyEnvelope.aggregate({ where: { vaultId: id }, _max: { keyVersion: true } });
+        if (body.keyVersion !== current._max.keyVersion) {
+          throw new ConflictException({ code: "KEY_VERSION_STALE", message: "The vault key was rotated; reload and retry" });
+        }
         await tx.keyEnvelope.create({ data: { vaultId: id, userId: target.id, keyVersion: body.keyVersion, envelope: unb64(body.envelope) } });
         await tx.grant.createMany({
           data: permissions.map((permission) => ({

@@ -83,6 +83,8 @@ export class SettingsService {
   /** Saves a checked value (or removes it, back to the default) and returns what it was before. */
   async write(key: string, value: unknown | undefined, tx: Prisma.TransactionClient = this.prisma): Promise<unknown> {
     const def = settingDef(key)!;
+    // All settings share one JSON value: lock the row so two saves of different settings cannot undo each other.
+    await tx.$executeRaw`SELECT 1 FROM "InstanceSettings" WHERE "id" = 1 FOR UPDATE`;
     const row = await tx.instanceSettings.findUnique({ where: { id: 1 }, select: { settings: true } });
     const saved = { ...((row?.settings as Record<string, unknown> | null) ?? {}) };
     const before = settingValue(saved, def, this.fallbackOf(def));

@@ -30,6 +30,8 @@ export class MfaEnrollmentService {
   ) {}
 
   async issue(user: User): Promise<{ ticket: string; secret: string; otpauthUri: string }> {
+    // never replace the secret of an app already in use: the person's codes would stop working
+    if (user.totpEnabledAt) throw new BadRequestException({ code: "MFA_NOT_PENDING", message: "Two-step verification is already set up. Sign in again." });
     let secret: Uint8Array;
     if (user.totpSecretEnc && !user.totpEnabledAt) {
       secret = openSecret(this.config.AUDIT_HMAC_KEY, user.id, user.totpSecretEnc);
@@ -55,8 +57,8 @@ export class MfaEnrollmentService {
       await this.audit.append({ actorId: user.id, action: "auth.mfa_enable", outcome: "failure", ip, detail: { at: "sign-in" } });
       throw new UnauthorizedException({ code: "INVALID_CODE", message: "That code is not right. Check the time on your phone and try the newest code." });
     }
-    // Spend the ticket only now: a mistyped code can be corrected without signing in again.
-    await this.redis.client.del(key(ticket));
+    // Spend the ticket only now: a mistyped code can be corrected without signing in again. Only one request spends it.
+    if ((await this.redis.client.del(key(ticket))) !== 1) throw new UnauthorizedException({ code: "ENROLLMENT_EXPIRED", message: "This sign-in has expired. Sign in again." });
     const { codes, hashes } = newBackupCodes();
     const updated = await this.prisma.$transaction(async (tx) => {
       const u = await tx.user.update({ where: { id: user.id }, data: { totpEnabledAt: new Date(), totpLastStep: step, backupCodeHashes: hashes } });

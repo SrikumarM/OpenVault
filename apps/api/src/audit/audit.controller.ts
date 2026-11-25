@@ -137,7 +137,7 @@ export class AuditController {
   @Post("forward")
   @HttpCode(200)
   async forward(@Req() req: AuthedRequest) {
-    await this.access.requireOrg(req.session.userId, "logs.manage_storage");
+    await this.access.requireOrg(req.session.userId, "logs.manage_storage", req.session.stepUpAt);
     return { sent: await this.forwarder.forwardPending() };
   }
 

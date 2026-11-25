@@ -82,10 +82,11 @@ export class ItemsController {
     await this.access.require(userId, vaultId, "item.create", { folderId: body.folderId });
     await this.assertFolder(vaultId, body.folderId);
     await assertVaultTemplate(this.prisma, vaultId, body.templateId);
-    await this.scopes.assertItemKey(vaultId, body.folderId, body.id, unb64(body.wrappedDek));
     try {
       const item = await this.prisma.$transaction(async (tx) => {
         const seq = await nextSeq(tx, vaultId);
+        // Checked under the vault lock, so a key rotation cannot slip in between.
+        await this.scopes.assertItemKey(vaultId, body.folderId, body.id, unb64(body.wrappedDek), body.keyVersion, tx);
         const created = await tx.item.create({
           data: {
             id: body.id,
@@ -130,15 +131,16 @@ export class ItemsController {
     if (!item || item.deletedAt) throw notFound();
     await this.access.require(userId, item.vaultId, "item.update", { folderId: item.folderId, itemId: id });
     if (body.folderId !== undefined && body.folderId !== item.folderId) {
-      await this.access.require(userId, item.vaultId, "item.update", { folderId: body.folderId, itemId: id });
+      // Where it goes is checked without the item itself: someone given only this item may not file it elsewhere.
+      await this.access.require(userId, item.vaultId, "item.update", { folderId: body.folderId });
       await this.assertFolder(item.vaultId, body.folderId);
       await this.scopes.assertSameScope(item.vaultId, item.folderId, body.folderId ?? null);
     }
-    await this.scopes.assertItemKey(item.vaultId, body.folderId !== undefined ? body.folderId : item.folderId, id, unb64(body.wrappedDek));
 
     const historyMax = await this.settings.get<number>("retention.item_history");
     const result = await this.prisma.$transaction(async (tx) => {
       const seq = await nextSeq(tx, item.vaultId);
+      await this.scopes.assertItemKey(item.vaultId, body.folderId !== undefined ? body.folderId : item.folderId, id, unb64(body.wrappedDek), body.keyVersion, tx);
       // History: keep what the row held before this write. The vault row lock above serializes writers.
       const prev = await tx.item.findFirst({ where: { id, revision: body.baseRevision, deletedAt: null } });
       if (!prev) return null;
@@ -304,10 +306,10 @@ export class ItemsController {
     const userId = req.session.userId;
     await this.access.require(userId, vaultId, "folder.create", { folderId: body.parentId });
     await this.assertFolder(vaultId, body.parentId);
-    await this.scopes.assertFolderKey(vaultId, body.id, body.parentId, unb64(body.nameCt));
     try {
       const folder = await this.prisma.$transaction(async (tx) => {
         const seq = await nextSeq(tx, vaultId);
+        await this.scopes.assertFolderKey(vaultId, body.id, body.parentId, unb64(body.nameCt), tx);
         const created = await tx.folder.create({
           data: { id: body.id, vaultId, parentId: body.parentId, nameCt: unb64(body.nameCt), revision: 1, seq },
         });
@@ -337,10 +339,10 @@ export class ItemsController {
       await this.assertNoCycle(folder.vaultId, id, body.parentId);
     }
     if (body.parentId !== undefined && body.parentId !== folder.parentId) await this.scopes.assertFolderMove(folder.vaultId, id, folder.parentId, body.parentId);
-    await this.scopes.assertFolderKey(folder.vaultId, id, body.parentId !== undefined ? body.parentId : folder.parentId, unb64(body.nameCt));
 
     const result = await this.prisma.$transaction(async (tx) => {
       const seq = await nextSeq(tx, folder.vaultId);
+      await this.scopes.assertFolderKey(folder.vaultId, id, body.parentId !== undefined ? body.parentId : folder.parentId, unb64(body.nameCt), tx);
       const { count } = await tx.folder.updateMany({
         where: { id, revision: body.baseRevision, deletedAt: null },
         data: { nameCt: unb64(body.nameCt), ...(body.parentId !== undefined ? { parentId: body.parentId } : {}), revision: { increment: 1 }, seq },

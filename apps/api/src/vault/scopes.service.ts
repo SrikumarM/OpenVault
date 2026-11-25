@@ -22,6 +22,7 @@ export const scopeKid = (s: { id: string; keyVersion: number }) => `sk:${s.id}:$
 
 export const wrongKey = (message = "This was encrypted with the wrong key for where it is stored; reload and try again") =>
   new ConflictException({ code: "WRONG_KEY", message });
+export const keyStale = () => new ConflictException({ code: "KEY_VERSION_STALE", message: "The vault key was rotated; reload and retry" });
 export const scopeBoundary = () =>
   new ConflictException({ code: "SCOPE_BOUNDARY", message: "Moving in or out of a shared folder or item is not possible; stop sharing first, or keep it inside" });
 
@@ -86,11 +87,13 @@ export class ScopeService {
   }
 
   /** Item keys must be wrapped by the key of where the item lives: the vault key, or the shared folder/item's key. */
-  async assertItemKey(vaultId: string, folderId: string | null | undefined, itemId: string, wrappedDek: Buffer, db: Db = this.prisma): Promise<void> {
+  async assertItemKey(vaultId: string, folderId: string | null | undefined, itemId: string, wrappedDek: Buffer, keyVersion: number, db: Db = this.prisma): Promise<void> {
     const vs = await this.load(vaultId, db);
     const want = vs.itemScope(folderId, itemId);
     const got = kidOf(wrappedDek);
     if (want ? got !== scopeKid(want) : !!got?.startsWith("sk:")) throw wrongKey(); // outside shared parts: never a scope key
+    // ...and only the current vault key: a replaced one is sealed to nobody any more, so the item could not be opened again.
+    if (!want && (keyVersion !== vs.vaultKeyVersion || (got?.startsWith("vk:") && got !== vs.kidFor(null)))) throw keyStale();
   }
 
   /** Folder names likewise follow the nearest shared folder at or above them. */
@@ -100,6 +103,7 @@ export class ScopeService {
     const want = own && own.scopeType === "FOLDER" ? own : vs.folderScope(parentId ?? null);
     const got = kidOf(nameCt);
     if (want ? got !== scopeKid(want) : !!got?.startsWith("sk:")) throw wrongKey(); // outside shared parts: never a scope key
+    if (!want && got?.startsWith("vk:") && got !== vs.kidFor(null)) throw keyStale();
   }
 
   /** An item or folder may not cross the edge of a shared folder (its keys would have to move too). */
