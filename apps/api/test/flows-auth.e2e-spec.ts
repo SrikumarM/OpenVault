@@ -1,11 +1,13 @@
 import "reflect-metadata";
 import type { INestApplication } from "@nestjs/common";
+import { hash } from "@node-rs/argon2";
 import request from "supertest";
+import { AuthController } from "../src/auth/auth.controller";
 import { base32, hotp, openSecret, sealSecret, stepAt } from "../src/auth/totp";
 import { APP_CONFIG, type AppConfig } from "../src/common/config";
 import { PrismaService } from "../src/common/prisma.service";
 import { SettingsService } from "../src/settings/settings.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 import { SoftPasskey } from "./soft-passkey";
 
 interface S {
@@ -24,7 +26,7 @@ describe("auth flows: state matrix", () => {
   let prisma: PrismaService;
   let config: AppConfig;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const code = (r: { body: { error?: { code?: string } } }) => r.body.error?.code;
   const cookieOf = (res: request.Response, name: string) =>
     (res.headers["set-cookie"] as unknown as string[] | undefined)?.find((c) => c.startsWith(`${name}=`))?.split(";")[0];
@@ -309,6 +311,24 @@ describe("auth flows: state matrix", () => {
       expect(code(await post("/auth/recover/complete").send(body).expect(401))).toBe("INVALID_CREDENTIALS");
       await prisma.user.update({ where: { email: km.email }, data: { status: "ACTIVE" } });
       await post("/auth/recover/complete").send(body).expect(204);
+    });
+
+    it("a suspended account cannot be recovered with the stand-in hash's secret, even if it were known", async () => {
+      await post("/setup").send(km).expect(201);
+      await prisma.user.update({ where: { email: km.email }, data: { status: "SUSPENDED" } });
+      const known = rnd(32);
+      const auth = app.get(AuthController) as unknown as { dummyHash: string };
+      const before = auth.dummyHash;
+      auth.dummyHash = await hash(known);
+      try {
+        const body = { email: km.email, recoveryAuthKey: known, kdfSalt: rnd(16), kdfParams: km.kdfParams, authKey: rnd(32), wrappedAccountKey: rnd(60) };
+        expect(code(await post("/auth/recover/complete").send(body).expect(401))).toBe("INVALID_CREDENTIALS");
+      } finally {
+        auth.dummyHash = before;
+      }
+      // The password was not replaced: once reactivated, the original one still signs in.
+      await prisma.user.update({ where: { email: km.email }, data: { status: "ACTIVE" } });
+      await login().expect(200);
     });
   });
 

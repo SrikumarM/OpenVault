@@ -5,7 +5,7 @@ import { hash } from "@node-rs/argon2";
 import request from "supertest";
 import { PrismaService } from "../src/common/prisma.service";
 import { RbacService } from "../src/rbac/rbac.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 
 interface Session {
   userId: string;
@@ -133,7 +133,7 @@ describe("vaults: several per person, list, rename, delete, move items between t
   it("the owner of an organization is not a member of everyone's vaults", async () => {
     await resetState(app); // setup makes its own organization
     const owner = keyMaterial("owner@example.com");
-    await http().post("/api/v1/setup").set("Origin", ORIGIN).send(owner).expect(201);
+    await http().post("/api/v1/setup").set("Origin", ORIGIN).set(SETUP).send(owner).expect(201);
     const login = await http().post("/api/v1/auth/login").set("Origin", ORIGIN).send({ email: owner.email, authKey: owner.authKey }).expect(200);
     const admin: Session = { userId: login.body.user.id, cookie: login.headers["set-cookie"] as unknown as string[], csrf: login.body.csrfToken, authKey: owner.authKey };
     orgId = (await prisma.organization.findFirstOrThrow()).id;

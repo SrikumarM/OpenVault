@@ -4,7 +4,9 @@ import type { INestApplication } from "@nestjs/common";
 import {
   DEFAULT_KDF,
   createAccount,
+  decodePayload,
   deriveLoginAuthKey,
+  fromB64u,
   newAccountPassword,
   recoverAccountKey,
   rewrapForNewPassphrase,
@@ -17,7 +19,7 @@ import {
 import request from "supertest";
 import { AuditService } from "../src/audit/audit.service";
 import { PrismaService } from "../src/common/prisma.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 
 interface Session {
   cookie: string[];
@@ -28,7 +30,7 @@ describe("user lifecycle: registration methods, step-up, password change, recove
   let app: INestApplication;
   let prisma: PrismaService;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const authed = (s: Session) => ({
     get: (p: string) => http().get(`/api/v1${p}`).set("Cookie", s.cookie),
     send: (m: "post" | "put" | "delete", p: string) =>
@@ -349,6 +351,12 @@ describe("user lifecycle: registration methods, step-up, password change, recove
       const again = (await post("/auth/recover/start").send({ email: "nobody@example.com" }).expect(200)).body;
       expect(Object.keys(fake)).toEqual(Object.keys(real));
       expect(fake).toEqual(again);
+      // The fake must look like a real envelope: same encoding, kid and field sizes.
+      const shape = (s: string) => {
+        const p = decodePayload(s);
+        return { ...p, nonce: fromB64u(p.nonce).length, ct: fromB64u(p.ct).length, length: s.length };
+      };
+      expect(shape(fake.recoveryEnvelope)).toEqual(shape(real.recoveryEnvelope));
       await expect(recoverAccountKey(acct.recoveryKey, fake.recoveryEnvelope)).rejects.toThrow();
       await post("/auth/recover/complete")
         .send({ email: "nobody@example.com", recoveryAuthKey: rnd(32), kdfSalt: rnd(16), kdfParams: DEFAULT_KDF, authKey: rnd(32), wrappedAccountKey: rnd(60) })

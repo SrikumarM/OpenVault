@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { ActivityList, AuthenticatorRow, Managed, PasskeysRow, RecoveryRows, SecretsRows, SessionsRow, useSelfService } from "@/components/account-security";
 import { AppShell } from "@/components/app-shell";
+import { OwnFingerprint } from "@/components/key-check";
 import { Badge, Card, ErrorText, PageHeader } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useCan } from "@/lib/manifest";
@@ -119,6 +120,7 @@ export default function AccountPage() {
               <RecoveryRows onChanged={load} />
             </ul>
           </Card>
+          <OwnFingerprint />
         </div>
         <div className="space-y-5">
           <Card title="Devices" icon={MonitorSmartphone}>

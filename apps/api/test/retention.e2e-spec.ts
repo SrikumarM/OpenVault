@@ -8,7 +8,7 @@ import { AuditForwarder } from "../src/audit/audit-forwarder";
 import { AuditService } from "../src/audit/audit.service";
 import { APP_CONFIG, type AppConfig } from "../src/common/config";
 import { PrismaService } from "../src/common/prisma.service";
-import { ORIGIN, createApp, keyMaterial, resetState } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, SETUP } from "./helpers";
 
 interface S {
   cookie: string[];
@@ -23,7 +23,7 @@ describe("audit retention and forwarding", () => {
   let received: { signature: string; body: string }[] = [];
   let collectorStatus = 200;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const as = (s: S) => ({
     get: (p: string) => http().get(`/api/v1${p}`).set("Cookie", s.cookie),
     send: (m: "post" | "delete", p: string) => http()[m](`/api/v1${p}`).set("Cookie", s.cookie).set("Origin", ORIGIN).set("x-csrf-token", s.csrf),

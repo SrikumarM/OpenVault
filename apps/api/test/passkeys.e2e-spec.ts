@@ -1,9 +1,11 @@
 import "reflect-metadata";
 import type { INestApplication } from "@nestjs/common";
+import { createHash } from "node:crypto";
+import { PASSKEY_SIGNIN_SALT } from "@pm/crypto";
 import request from "supertest";
 import { PrismaService } from "../src/common/prisma.service";
 import { RedisService } from "../src/common/redis.service";
-import { ORIGIN, createApp, keyMaterial, resetState } from "./helpers";
+import { ORIGIN, SETUP, createApp, keyMaterial, resetState } from "./helpers";
 import { SoftPasskey } from "./soft-passkey";
 
 interface S {
@@ -15,7 +17,7 @@ interface S {
 describe("passkeys as a second factor", () => {
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const as = (s: S) => ({
     get: (p: string) => http().get(`/api/v1${p}`).set("Cookie", s.cookie),
     send: (m: "post" | "delete", p: string) => http()[m](`/api/v1${p}`).set("Cookie", s.cookie).set("Origin", ORIGIN).set("x-csrf-token", s.csrf),
@@ -124,7 +126,7 @@ describe("passkeys as a second factor", () => {
 describe("passkey-only sign-in (PRF)", () => {
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const ok = keyMaterial("owner@example.com");
   const prf = { salt: Buffer.alloc(32, 5).toString("base64url"), envelope: Buffer.alloc(80, 9).toString("base64url") };
   interface Sess {
@@ -143,6 +145,7 @@ describe("passkey-only sign-in (PRF)", () => {
     await as(s).send("/auth/step-up").send({ authKey: ok.authKey }).expect(204);
     const options = (await as(s).send("/auth/passkeys/register/options").send({ signIn: withPrf }).expect(200)).body;
     expect(options.authenticatorSelection.userVerification).toBe(withPrf ? "required" : "preferred");
+    expect(options.authenticatorSelection.residentKey).toBe(withPrf ? "required" : "discouraged"); // sign-in names no credential
     await as(s).send("/auth/passkeys/register/verify").send({ name: "Phone", response: device.create(options, ORIGIN), ...(withPrf ? { prf } : {}) }).expect(201);
     return s;
   }
@@ -163,14 +166,17 @@ describe("passkey-only sign-in (PRF)", () => {
     const s = await ownerWithPasskey(device);
     expect((await as(s).get("/auth/passkeys").expect(200)).body.passkeys[0].signIn).toBe(true);
 
-    const { challengeId, options, prfSalts } = (await signInOptions()).body;
+    const { challengeId, options, prfSalt } = (await signInOptions()).body;
     expect(options.userVerification).toBe("required");
-    expect(prfSalts[device.credentialId.toString("base64url")]).toBe(prf.salt);
+    expect(options.allowCredentials).toEqual([]);
+    expect(prfSalt).toBe(PASSKEY_SIGNIN_SALT);
+    expect(prfSalt).toBe(createHash("sha256").update("pm/passkey-signin/v2").digest("base64url")); // the API repeats the literal
 
     const res = await post("/auth/passkeys/login").send({ challengeId, response: device.get(options, ORIGIN) }).expect(200);
     expect(res.body.user.email).toBe(ok.email);
     expect(res.body.keys.wrappedAccountKey).toBeTruthy();
-    expect(res.body.passkey).toEqual({ credentialId: device.credentialId.toString("base64url"), envelope: prf.envelope });
+    // this test's salt is not the shared one (like a passkey registered before it), so the reply names it for a second prompt
+    expect(res.body.passkey).toEqual({ credentialId: device.credentialId.toString("base64url"), envelope: prf.envelope, salt: prf.salt });
     expect(res.headers["set-cookie"]?.[0]).toContain("HttpOnly");
     await http().get("/api/v1/auth/me").set("Cookie", res.headers["set-cookie"] as unknown as string[]).expect(200);
 
@@ -196,18 +202,20 @@ describe("passkey-only sign-in (PRF)", () => {
     await post("/auth/passkeys/login").send({ challengeId: Buffer.alloc(16, 1).toString("base64url"), response: device.get(c.options, ORIGIN) }).expect(401);
   }, 120_000);
 
-  it("a second-factor-only passkey cannot be used to sign in, and unknown emails look the same as real ones", async () => {
+  it("a second-factor-only passkey cannot be used to sign in, and the first answer is the same for every email or none", async () => {
     const device = new SoftPasskey();
     await ownerWithPasskey(device, false);
     const real = (await signInOptions()).body;
-    expect(real.options.allowCredentials[0].id).not.toBe(device.credentialId.toString("base64url"));
     await post("/auth/passkeys/login").send({ challengeId: real.challengeId, response: device.get(real.options, ORIGIN) }).expect(401);
 
-    const ghost1 = (await signInOptions("nobody@example.com")).body;
-    const ghost2 = (await signInOptions("nobody@example.com")).body;
-    expect(Object.keys(ghost1).sort()).toEqual(Object.keys(real).sort());
-    expect(ghost1.options.allowCredentials).toEqual(ghost2.options.allowCredentials); // stable, so it cannot be told apart by asking twice
-    expect(Object.values(ghost1.prfSalts)).toHaveLength(1);
+    // apart from the fresh challenge, nothing in the answer depends on who asks
+    const same = (b: { challengeId: string; options: { challenge: string } }) => ({ ...b, challengeId: "-", options: { ...b.options, challenge: "-" } });
+    const ghost = (await signInOptions("nobody@example.com")).body;
+    const none = (await post("/auth/passkeys/login/options").send({}).expect(200)).body;
+    const bare = (await post("/auth/passkeys/login/options").expect(200)).body;
+    expect(real.options.allowCredentials).toEqual([]);
+    for (const other of [ghost, none, bare]) expect(same(other)).toEqual(same(real));
+    expect(new Set([real, ghost, none, bare].map((b) => b.challengeId)).size).toBe(4);
   }, 120_000);
 
   it("removing the passkey removes the ability to sign in with it", async () => {

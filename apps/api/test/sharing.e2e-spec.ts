@@ -17,7 +17,8 @@ import {
   type OpenedVault,
 } from "@pm/crypto";
 import request from "supertest";
-import { ORIGIN, createApp, resetState } from "./helpers";
+import { PrismaService } from "../src/common/prisma.service";
+import { ORIGIN, SETUP, createApp, resetState } from "./helpers";
 
 interface Person {
   email: string;
@@ -31,7 +32,7 @@ interface Person {
 describe("sharing and key rotation", () => {
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const as = (u: Person) => ({
     get: (p: string) => http().get(`/api/v1${p}`).set("Cookie", u.cookie),
     send: (m: "post" | "put" | "delete", p: string) =>
@@ -129,6 +130,18 @@ describe("sharing and key rotation", () => {
 
     // Bob has no sharing permission, so he cannot pass the vault on
     expect((await share(bob, await load(bob, vault.id), carol, ["vault.read"])).status).toBe(403);
+  }, 120_000);
+
+  it("stops listing a shared vault, with its key and name, once the share expires", async () => {
+    const { owner, bob, vault } = await ownerWithSharedVault();
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+    await share(owner, vault, bob, ["vault.read", "item.read"], { expiresAt }).then((r) => expect(r.status).toBe(201));
+    expect((await as(bob).get("/vaults").expect(200)).body.vaults.map((v: { id: string }) => v.id)).toContain(vault.id);
+
+    await app.get(PrismaService).grant.updateMany({ where: { userId: bob.id, scopeType: "vault", scopeId: vault.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    expect((await as(bob).get("/vaults").expect(200)).body.vaults.map((v: { id: string }) => v.id)).not.toContain(vault.id);
+    await as(bob).get(`/vaults/${vault.id}/changes`).expect(403);
+    expect((await as(owner).get("/vaults").expect(200)).body.vaults.map((v: { id: string }) => v.id)).toContain(vault.id);
   }, 120_000);
 
   it("lookup is limited to colleagues and does not reveal unknown addresses differently", async () => {
@@ -234,7 +247,7 @@ describe("import/export reporting", () => {
     const password = "owner password 123";
     const account = await createAccount(password);
     const orgNameCt = await sealOrgName(account.unlocked.accountKey, "Home");
-    await http().post("/api/v1/setup").set("Origin", ORIGIN).send({ email: "o@example.com", orgNameCt, ...account.material }).expect(201);
+    await http().post("/api/v1/setup").set("Origin", ORIGIN).set(SETUP).send({ email: "o@example.com", orgNameCt, ...account.material }).expect(201);
     const pre = (await http().post("/api/v1/auth/prelogin").set("Origin", ORIGIN).send({ email: "o@example.com" })).body;
     const authKey = await deriveLoginAuthKey(password, pre.kdfSalt, pre.kdfParams);
     const login = await http().post("/api/v1/auth/login").set("Origin", ORIGIN).send({ email: "o@example.com", authKey }).expect(200);

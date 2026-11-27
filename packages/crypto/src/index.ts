@@ -10,3 +10,4 @@ export * from "./vault";
 export * from "./portable";
 export * from "./scope";
 export * from "./rules";
+export * from "./pins";

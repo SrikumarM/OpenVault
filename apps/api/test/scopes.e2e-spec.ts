@@ -26,7 +26,7 @@ import {
 } from "@pm/crypto";
 import request from "supertest";
 import { PrismaService } from "../src/common/prisma.service";
-import { ORIGIN, createApp, resetState } from "./helpers";
+import { ORIGIN, SETUP, createApp, resetState } from "./helpers";
 
 interface Person {
   id: string;
@@ -41,7 +41,7 @@ describe("folder and item sharing (scope keys)", () => {
   let app: INestApplication;
   let prisma: PrismaService;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const as = (u: Person) => ({
     get: (p: string) => http().get(`/api/v1${p}`).set("Cookie", u.cookie),
     send: (m: "post" | "put" | "patch" | "delete", p: string) => http()[m](`/api/v1${p}`).set("Cookie", u.cookie).set("Origin", ORIGIN).set("x-csrf-token", u.csrf),
@@ -269,6 +269,22 @@ describe("folder and item sharing (scope keys)", () => {
     await as(carol).get(`/items/${i1}`).expect(404);
     // an item cannot create things around it, and Bob has nothing
     await as(carol).send("post", `/vaults/${vaultId}/items`).send({ id: randomUUID(), type: "login", folderId: null, templateId: null, ...(await encryptItemWith(key, scopeKid(id, 1), randomUUID(), 1, { title: "no" })) }).expect(404);
+    expect((await as(bob).get("/shared-with-me").expect(200)).body.shares).toEqual([]);
+
+    // an organization Deny on reading wins over the shared item too (ADR-017)
+    const orgId = (await prisma.organization.findFirstOrThrow()).id;
+    await prisma.grant.create({ data: { userId: carol.id, permission: "item.read", effect: "DENY", scopeType: "organization", scopeId: orgId } });
+    await as(carol).get(`/items/${i0}`).expect(403);
+    expect((await as(carol).get("/shared-with-me").expect(200)).body.shares).toEqual([]);
+  });
+
+  it("an organization Deny on reading wins over a shared folder (ADR-017)", async () => {
+    const { body } = await shareFolder("edit");
+    await as(alice).send("post", `/vaults/${vaultId}/scopes`).send(body).expect(201);
+    expect((await as(bob).get("/shared-with-me").expect(200)).body.shares).toHaveLength(1);
+    const orgId = (await prisma.organization.findFirstOrThrow()).id;
+    await prisma.grant.create({ data: { userId: bob.id, permission: "item.read", effect: "DENY", scopeType: "organization", scopeId: orgId } });
+    await as(bob).get(`/items/${i1}`).expect(403);
     expect((await as(bob).get("/shared-with-me").expect(200)).body.shares).toEqual([]);
   });
 });

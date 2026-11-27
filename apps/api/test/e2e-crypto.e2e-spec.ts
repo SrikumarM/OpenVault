@@ -2,7 +2,7 @@ import "reflect-metadata";
 import type { INestApplication } from "@nestjs/common";
 import { createAccount, deriveLoginAuthKey, sealOrgName, unlockAccount, DEFAULT_KDF } from "@pm/crypto";
 import request from "supertest";
-import { ORIGIN, createApp, resetState } from "./helpers";
+import { ORIGIN, createApp, resetState, SETUP } from "./helpers";
 
 /** Real client-side crypto against the real API: the server must accept the material and never be able to unlock it. */
 describe("client crypto <-> API", () => {
@@ -21,7 +21,7 @@ describe("client crypto <-> API", () => {
     const email = "owner@example.com";
     const password = "correct horse battery staple";
     const http = () => request(app.getHttpServer());
-    const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+    const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
 
     const acct = await createAccount(password, DEFAULT_KDF);
     const orgNameCt = await sealOrgName(acct.unlocked.accountKey, "Home");

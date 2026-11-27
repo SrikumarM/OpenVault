@@ -11,7 +11,7 @@ const AGE_MAGIC = "age-encryption.org/v1";
 
 /** Sends the file in pieces (the server takes up to 5 MiB at a time), so any size goes through the web port. */
 async function upload(file: File, token: string, onProgress: (sent: number) => void): Promise<string> {
-  const headers: Record<string, string> = token ? { "x-setup-token": token } : {};
+  const headers = { "x-setup-token": token };
   const { uploadId } = await api<{ uploadId: string }>("POST", "/setup/restore/uploads", undefined, headers);
   for (let offset = 0; offset < file.size; offset += PIECE) {
     const res = await fetch(`/api/v1/setup/restore/uploads/${uploadId}?offset=${offset}`, {
@@ -53,7 +53,7 @@ export function RestoreFromBackup() {
     e.preventDefault();
     if (!file) return setError("Choose the backup file.");
     const form = new FormData(e.currentTarget);
-    const token = String(form.get("token") ?? "");
+    const token = String(form.get("token") ?? "").trim();
     const keyFile = form.get("keyFile");
     let identity = String(form.get("identity") ?? "").trim();
     if (!identity && keyFile instanceof File && keyFile.size > 0) identity = await keyFile.text();
@@ -65,7 +65,7 @@ export function RestoreFromBackup() {
       const id = uploaded?.file === file ? uploaded.id : await upload(file, token, setProgress);
       setUploaded({ file, id });
       setProgress(null);
-      setDone(await api("POST", "/setup/restore", { uploadId: id, identity: identity || undefined }, token ? { "x-setup-token": token } : {}));
+      setDone(await api("POST", "/setup/restore", { uploadId: id, identity: identity || undefined }, { "x-setup-token": token }));
     } catch (err) {
       if (err instanceof ApiError && err.code === "NOT_FOUND") setUploaded(null);
       setError(err instanceof ApiError ? err.message : "The restore failed");
@@ -115,7 +115,7 @@ export function RestoreFromBackup() {
           <p className="text-xs text-muted">Used for this restore only. It is never stored or logged.</p>
         </div>
       )}
-      <Field name="token" label="Setup token" autoComplete="off" hint="From SETUP_TOKEN in the server's configuration." />
+      <Field name="token" label="Setup token" required autoComplete="off" hint="Printed in the API server's console when it starts, or SETUP_TOKEN from its .env." />
       <ErrorText error={error} />
       {progress !== null && file && (
         <div aria-live="polite" className="space-y-1">

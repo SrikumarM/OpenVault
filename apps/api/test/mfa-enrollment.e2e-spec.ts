@@ -4,7 +4,7 @@ import request from "supertest";
 import { hotp, openSecret, stepAt } from "../src/auth/totp";
 import { APP_CONFIG, type AppConfig } from "../src/common/config";
 import { PrismaService } from "../src/common/prisma.service";
-import { ORIGIN, createApp, keyMaterial, resetState } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, SETUP } from "./helpers";
 
 /** With two-step verification required, someone without it sets up an authenticator app right after their password. */
 describe("two-step verification required: set up at sign-in", () => {
@@ -13,7 +13,7 @@ describe("two-step verification required: set up at sign-in", () => {
   let config: AppConfig;
   const before = process.env.MFA_REQUIRED;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
 
   beforeAll(async () => {
     process.env.MFA_REQUIRED = "true";

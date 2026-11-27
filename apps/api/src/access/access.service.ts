@@ -302,6 +302,29 @@ export class AccessService {
     return new Set(rows.map((r) => r.permission));
   }
 
+  /**
+   * May sign-in details this person saw (a temporary password they set, a link shown to them instead of emailed) open
+   * this not-yet-joined account? Always for an account with nothing beyond the Member role. Otherwise only if they could
+   * give it everything it holds themselves: its roles, its Allow rules at the organization (scheduled ones too, they start
+   * on their own) and being an owner. Else anyone who may add people could take over access someone else gave.
+   */
+  async mayHandOver(issuerId: string, targetUserId: string): Promise<boolean> {
+    const now = new Date();
+    const m = await this.prisma.membership.findFirst({ where: { userId: targetUserId }, include: { roles: { include: { role: { include: { permissions: true } } } } } });
+    if (!m) return true;
+    // filtered here, not in the query: custom roles have no key, and SQL's NOT (key = ...) would drop them
+    const roles = m.roles.filter((r) => r.role.key !== BASELINE_ROLE_KEY);
+    const grants = await this.prisma.grant.findMany({
+      where: { userId: targetUserId, effect: "ALLOW", scopeType: "organization", scopeId: m.orgId, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+      select: { permission: true },
+    });
+    if (!m.isOwner && !roles.length && !grants.length) return true;
+    const issuer = await this.orgPermissions(issuerId);
+    if (issuer.orgId !== m.orgId || (m.isOwner && !issuer.isOwner)) return false;
+    const needed = [...roles.flatMap((r) => r.role.permissions.map((p) => p.permission)), ...grants.map((g) => g.permission), ...(roles.length ? ["role.assign"] : [])];
+    return needed.every((p) => issuer.permissions.has(p));
+  }
+
   /** Like `requireOrg`, but answers instead of throwing, and ignores the step-up requirement. */
   async holdsOrg(userId: string, permission: string): Promise<boolean> {
     return (await this.orgPermissions(userId)).permissions.has(permission);

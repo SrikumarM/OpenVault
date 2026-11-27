@@ -6,6 +6,9 @@ import { Share2 } from "lucide-react";
 import { Avatar, Badge, Button, Card, ErrorText, Field, Notice, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useDialogs } from "@/components/dialogs";
+import { KeyStatus, useKeyCheck } from "@/components/key-check";
+import { pinKeys } from "@/lib/key-pins";
+import { checkFound, checkKeys } from "@/lib/scope-share";
 import { useSession } from "@/lib/session";
 
 interface Member {
@@ -21,6 +24,10 @@ interface Found {
   email: string;
   publicKey: string;
   publicKeyFingerprint: string;
+  /** Worked out in this browser from publicKey; the server's label is never shown or trusted. */
+  fp: string;
+  changed: boolean;
+  known: boolean;
 }
 
 const LEVELS: Record<string, { label: string; permissions: string[] }> = {
@@ -31,7 +38,7 @@ const LEVELS: Record<string, { label: string; permissions: string[] }> = {
   },
 };
 
-const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Something went wrong");
+const msg = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong");
 
 /** Who can open the vault, and adding or removing people. `bare` leaves out the card frame (inside a dialog). */
 export function SharePanel({ vault, bare = false }: { vault: OpenedVault; bare?: boolean }) {
@@ -43,6 +50,7 @@ export function SharePanel({ vault, bare = false }: { vault: OpenedVault; bare?:
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const { confirm: ask } = useDialogs();
+  const keyCheck = useKeyCheck();
 
   const refresh = useCallback(async () => {
     try {
@@ -61,7 +69,8 @@ export function SharePanel({ vault, bare = false }: { vault: OpenedVault; bare?:
     setNotice(null);
     try {
       const email = String(new FormData(e.currentTarget).get("email"));
-      setFound(await api<Found>("GET", `/users/lookup?email=${encodeURIComponent(email)}`));
+      if (!account) return;
+      setFound(await checkFound(account.accountKey, await api<Omit<Found, "fp" | "changed" | "known">>("GET", `/users/lookup?email=${encodeURIComponent(email)}`)));
     } catch (err) {
       setFound(null);
       setError(err instanceof ApiError && err.status === 404 ? "No colleague with that address." : msg(err));
@@ -69,16 +78,18 @@ export function SharePanel({ vault, bare = false }: { vault: OpenedVault; bare?:
   }
 
   async function confirmShare() {
-    if (!found) return;
+    if (!found || !account) return;
     setError(null);
     try {
+      // "It matches" is the check: remember it, so a later key replacement need not ask about them again.
+      await pinKeys(account.accountKey, { [found.userId]: found.fp });
       const keyVersion = Math.max(...vault.keys.keys());
       const envelope = await sealVaultKeyFor(vault.id, keyVersion, vault.keys.get(keyVersion)!, fromB64u(found.publicKey));
       await api("POST", `/vaults/${vault.id}/members`, {
         userId: found.userId,
         keyVersion,
         envelope,
-        publicKeyFingerprint: found.publicKeyFingerprint,
+        publicKeyFingerprint: found.fp,
         permissions: LEVELS[level]!.permissions,
         ...(expires ? { expiresAt: new Date(`${expires}T23:59:59`).toISOString() } : {}),
       });
@@ -90,13 +101,20 @@ export function SharePanel({ vault, bare = false }: { vault: OpenedVault; bare?:
     }
   }
 
-  /** Remove the member, then replace the vault key so their copy of it stops being useful for new data. */
+  /**
+   * Remove the member, then replace the vault key so their copy of it stops being useful for new data. Every remaining
+   * key is settled first (yours from your private key, the others checked against your pins), so a refusal or a
+   * missing key removes nobody.
+   */
   async function remove(m: Member) {
-    if (!account || !(await ask({ title: `Remove ${m.email}?`, message: "They keep anything they already saw, but lose access to new data. The vault key is replaced right after.", confirmLabel: "Remove", destructive: true }))) return;
+    if (!account || !keyCheck || !(await ask({ title: `Remove ${m.email}?`, message: "They keep anything they already saw, but lose access to new data. The vault key is replaced right after.", confirmLabel: "Remove", destructive: true }))) return;
     setError(null);
+    let removed = false;
     try {
+      const remaining = (await api<{ members: Member[] }>("GET", `/vaults/${vault.id}/members`)).members.filter((r) => r.userId !== m.userId);
+      const keys = await checkKeys(remaining, async (r) => r, await keyCheck());
       await api("DELETE", `/vaults/${vault.id}/members/${m.userId}`);
-      const remaining = (await api<{ members: Member[] }>("GET", `/vaults/${vault.id}/members`)).members;
+      removed = true;
       const items: { id: string; revision: number; keyVersion: number; wrappedDek: string }[] = [];
       const folders: { id: string; revision: number; nameCt: string }[] = [];
       const templates: { id: string; revision: number; definitionCt: string }[] = [];
@@ -145,7 +163,7 @@ export function SharePanel({ vault, bare = false }: { vault: OpenedVault; bare?:
         templates,
         attachments,
         versions: extras.versions,
-        members: remaining.map((r) => ({ userId: r.userId, publicKey: fromB64u(r.publicKey!) })),
+        members: remaining.map((r) => ({ userId: r.userId, publicKey: keys.get(r.userId)! })),
         newKeyVersion: Math.max(...vault.keys.keys()) + 1,
         scopeKeys: scopes,
       });
@@ -154,7 +172,7 @@ export function SharePanel({ vault, bare = false }: { vault: OpenedVault; bare?:
       setNotice(`${m.email} was removed and the vault key was replaced.`);
       await refresh();
     } catch (err) {
-      setError(`${msg(err)} Access was removed, but key rotation did not finish. Try removing again from the list or reload.`);
+      setError(removed ? `${msg(err)} Access was removed, but key rotation did not finish. Try removing again from the list or reload.` : msg(err));
     }
   }
 
@@ -186,7 +204,8 @@ export function SharePanel({ vault, bare = false }: { vault: OpenedVault; bare?:
           <p>
             Share with <strong>{found.email}</strong>. Check this fingerprint with them over another channel:
           </p>
-          <code className="block break-all rounded-lg bg-panel p-2.5 font-mono text-xs">{found.publicKeyFingerprint}</code>
+          <code className="block break-all rounded-lg bg-panel p-2.5 font-mono text-xs">{found.fp}</code>
+          <KeyStatus changed={found.changed} known={found.known} />
           <div className="flex gap-2">
             <Button onClick={confirmShare}>It matches, share</Button>
             <Button variant="ghost" onClick={() => setFound(null)}>

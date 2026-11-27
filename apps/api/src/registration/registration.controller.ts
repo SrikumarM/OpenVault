@@ -30,7 +30,7 @@ import type { Request } from "express";
 import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
-import { TEMPORARY_PASSWORD_TTL_MS } from "../auth/first-sign-in";
+import { TEMPORARY_PASSWORD_TTL_MS, notTrusted } from "../auth/first-sign-in";
 import { INVITE_TTL_MS, hashToken, keyColumns, newToken } from "../auth/key-material";
 import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
@@ -44,12 +44,18 @@ const emailTaken = () => new ConflictException({ code: "EMAIL_TAKEN", message: "
 
 /**
  * The roles an invitation carries, and who chose them. That person, not whoever renewed the link, is the one who must
- * still be able to give them when the invitation is accepted.
+ * still be able to give them when the invitation is accepted. `knownBy` is whoever was shown the link (not emailed): it
+ * then opens no more than they could give themselves.
  */
-export function invitedRoles(payload: Prisma.JsonValue | null): { roleIds: string[]; givenBy: string | null } {
+export function invitedRoles(payload: Prisma.JsonValue | null): { roleIds: string[]; givenBy: string | null; knownBy: string | null } {
   const o = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
   const roleIds = Array.isArray(o.roleIds) ? o.roleIds.filter((x): x is string => typeof x === "string") : [];
-  return { roleIds, givenBy: typeof o.givenBy === "string" ? o.givenBy : null };
+  return { roleIds, givenBy: typeof o.givenBy === "string" ? o.givenBy : null, knownBy: typeof o.knownBy === "string" ? o.knownBy : null };
+}
+
+/** Records who is about to be shown a link because no email went out. Only after the send failed, so an emailed link is never held to it. */
+export function shownTo(prisma: PrismaService, tokenHash: string, payload: Prisma.JsonObject | null, userId: string) {
+  return prisma.invitation.update({ where: { tokenHash }, data: { payload: { ...payload, knownBy: userId } } });
 }
 
 @Controller()
@@ -129,9 +135,12 @@ export class RegistrationController {
 
         let id: string;
         let joined: string | null = null;
+        const chosen = invitedRoles(invite.payload);
         if (invite.kind === "ACCOUNT_ACTIVATION") {
           const pending = await tx.user.findUnique({ where: { email: body.email } });
           if (!pending || pending.status !== "PENDING_ACTIVATION") throw invalidToken();
+          // A link an administrator saw opens no more than they could give; the throw also undoes the claim above.
+          if (chosen.knownBy && !(await this.access.mayHandOver(chosen.knownBy, pending.id))) throw notTrusted();
           await tx.user.update({ where: { id: pending.id }, data: { status: "ACTIVE", ...columns } });
           await tx.temporaryPassword.deleteMany({ where: { userId: pending.id } });
           id = pending.id;
@@ -145,10 +154,13 @@ export class RegistrationController {
             throw e;
           }
         }
-        // Roles chosen with the invitation, as far as whoever chose them can still give them.
-        const chosen = invitedRoles(invite.payload);
+        // Roles chosen with the invitation, as far as whoever chose them can still give them, and whoever saw the link too.
         const giver = chosen.givenBy ?? invite.createdBy;
-        const roles = joined ? await this.rbac.rolesStillGivable(giver, org.id, chosen.roleIds, tx) : [];
+        let roles = joined ? await this.rbac.rolesStillGivable(giver, org.id, chosen.roleIds, tx) : [];
+        if (roles.length && chosen.knownBy && chosen.knownBy !== giver) {
+          const theirs = new Set((await this.rbac.rolesStillGivable(chosen.knownBy, org.id, chosen.roleIds, tx)).map((r) => r.id));
+          roles = roles.filter((r) => theirs.has(r.id));
+        }
         await this.audit.append(
           {
             actorId: id,
@@ -232,6 +244,7 @@ export class RegistrationController {
       if (await this.mail.sendInvitation(body.email, token, "activation", expiresAt)) {
         return { userId, emailed: true, expiresAt: expiresAt.toISOString() };
       }
+      await shownTo(this.prisma, tokenHash, null, req.session.userId);
       return { userId, emailed: false, activationToken: token, expiresAt: expiresAt.toISOString() };
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") throw emailTaken();
@@ -279,9 +292,10 @@ export class RegistrationController {
     const roles = await this.rbac.rolesToGive(req.session.userId, orgId, body.roleIds, req.session.stepUpAt);
     const { token, tokenHash } = newToken();
     const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
+    const payload = roles.length ? { roleIds: roles.map((r) => r.id), givenBy: req.session.userId } : null;
     await this.prisma.$transaction(async (tx) => {
       await tx.invitation.create({
-        data: { kind: "ORG_INVITE", email: body.email, tokenHash, createdBy: req.session.userId, expiresAt, ...(roles.length ? { payload: { roleIds: roles.map((r) => r.id), givenBy: req.session.userId } } : {}) },
+        data: { kind: "ORG_INVITE", email: body.email, tokenHash, createdBy: req.session.userId, expiresAt, ...(payload ? { payload } : {}) },
       });
       await this.audit.append(
         { actorId: req.session.userId, action: "member.invite", outcome: "success", ip: req.ip, ...(roles.length ? { detail: { roles: roles.map((r) => r.name) } } : {}) },
@@ -291,6 +305,7 @@ export class RegistrationController {
     if (await this.mail.sendInvitation(body.email, token, "invite", expiresAt)) {
       return { emailed: true, expiresAt: expiresAt.toISOString() };
     }
+    await shownTo(this.prisma, tokenHash, payload, req.session.userId);
     return { emailed: false, inviteToken: token, expiresAt: expiresAt.toISOString() };
   }
 }

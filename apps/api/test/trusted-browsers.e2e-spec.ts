@@ -4,7 +4,7 @@ import request from "supertest";
 import { APP_CONFIG, type AppConfig } from "../src/common/config";
 import { hotp, openSecret, stepAt } from "../src/auth/totp";
 import { PrismaService } from "../src/common/prisma.service";
-import { ORIGIN, createApp, keyMaterial, resetState } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, SETUP } from "./helpers";
 
 /** Trusted browsers (ADR-014): after a password and a code, a browser may skip the code for the organization's days. */
 describe("trusted browsers", () => {
@@ -12,7 +12,7 @@ describe("trusted browsers", () => {
   let prisma: PrismaService;
   let config: AppConfig;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const cookieOf = (res: request.Response, name: string) => (res.headers["set-cookie"] as unknown as string[] | undefined)?.find((c) => c.startsWith(`${name}=`))?.split(";")[0];
 
   beforeAll(async () => {

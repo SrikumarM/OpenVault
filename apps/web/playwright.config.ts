@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "@playwright/test";
@@ -19,7 +20,10 @@ function testEnv(): Record<string, string> {
 
 const API_PORT = 4100;
 const WEB_PORT = 3100;
-const env = { ...testEnv(), NODE_ENV: "test", PORT: String(API_PORT), WEB_ORIGIN: `http://localhost:${WEB_PORT}` };
+// First-run setup needs a token: a fresh one per run, kept in process.env so the test workers (which load this file
+// again) fill in the same one the API was given.
+process.env.SETUP_TOKEN ||= randomBytes(24).toString("base64url");
+const env = { ...testEnv(), NODE_ENV: "test", PORT: String(API_PORT), WEB_ORIGIN: `http://localhost:${WEB_PORT}`, SETUP_TOKEN: process.env.SETUP_TOKEN };
 
 export default defineConfig({
   testDir: "./e2e",

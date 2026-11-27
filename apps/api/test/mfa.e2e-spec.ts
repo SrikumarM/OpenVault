@@ -4,7 +4,7 @@ import request from "supertest";
 import { APP_CONFIG, type AppConfig } from "../src/common/config";
 import { hotp, openSecret, stepAt, verifyTotp, base32 } from "../src/auth/totp";
 import { PrismaService } from "../src/common/prisma.service";
-import { ORIGIN, createApp, keyMaterial, resetState } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, SETUP } from "./helpers";
 
 describe("totp primitives", () => {
   it("matches the RFC 6238 test vector", () => {
@@ -29,7 +29,7 @@ describe("two-step verification", () => {
   let prisma: PrismaService;
   let config: AppConfig;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
 
   beforeAll(async () => {
     app = await createApp();

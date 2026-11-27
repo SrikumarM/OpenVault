@@ -267,7 +267,7 @@ export class HistoryController {
     if (!item || !item.binned) throw notFound();
     await this.access.require(req.session.userId, item.vaultId, "item.purge");
     return this.prisma.$transaction(async (tx) => {
-      await this.trash.purgeItems(tx, [id]);
+      await this.trash.purgeItems(tx, item.vaultId, [id]);
       await this.audit.append({ actorId: req.session.userId, action: "item.purge", resource: `item:${id}`, outcome: "success", ip: req.ip }, tx);
       return { purged: 1 };
     });
@@ -281,8 +281,8 @@ export class HistoryController {
     await this.access.require(req.session.userId, folder.vaultId, "item.purge");
     return this.prisma.$transaction(async (tx) => {
       const { folderIds, itemIds } = await this.batchOf(tx, folder.vaultId, id, folder.deleteBatchId);
-      await this.trash.purgeItems(tx, itemIds);
-      await this.trash.purgeFolders(tx, folderIds);
+      await this.trash.purgeItems(tx, folder.vaultId, itemIds);
+      await this.trash.purgeFolders(tx, folder.vaultId, folderIds);
       await this.audit.append(
         { actorId: req.session.userId, action: "folder.purge", resource: `folder:${id}`, outcome: "success", ip: req.ip, detail: { items: itemIds.length, folders: folderIds.length } },
         tx,

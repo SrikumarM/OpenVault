@@ -3,7 +3,7 @@ import type { INestApplication } from "@nestjs/common";
 import { hash } from "@node-rs/argon2";
 import request from "supertest";
 import { PrismaService } from "../src/common/prisma.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 
 interface Session {
   userId: string;
@@ -32,7 +32,7 @@ describe("flows: administration, roles, rules and settings", () => {
   let orgId: string;
   let owner: Session;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const code = (r: { body: { error?: { code?: string } } }) => r.body.error?.code;
 
   async function login(email: string, authKey: string): Promise<Session> {

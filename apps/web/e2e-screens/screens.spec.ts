@@ -96,6 +96,8 @@ test("screens", async ({ browser }) => {
   await field(page, "Account password").fill(OWNER.password);
   await field(page, "Confirm account password").fill(OWNER.password);
   await page.screenshot({ path: `${OUT}/setup-account-wide-light.png` });
+  // after the screenshot, so the token is not in it
+  await field(page, "Setup token").fill(process.env.SETUP_TOKEN!);
   await page.getByRole("button", { name: "Create account" }).click();
 
   // two-step verification is set up on the spot: QR code, then the first code, then the backup codes

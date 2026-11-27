@@ -33,7 +33,7 @@ import { AuditService } from "../audit/audit.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
 import { notify } from "../notifications/notifications";
 
-import { INVITE_TTL_MS } from "../auth/key-material";
+import { INVITE_TTL_MS, fingerprintOfKey } from "../auth/key-material";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { RedisService } from "../common/redis.service";
@@ -136,7 +136,8 @@ export class SharingController {
     ]);
     const sameOrg = !!mine && !!target?.memberships.some((m) => m.orgId === mine.orgId && !m.suspendedAt);
     if (!target || target.status !== "ACTIVE" || !target.publicKey || !sameOrg) throw notFound();
-    if (target.publicKeyFingerprint !== body.publicKeyFingerprint) {
+    // Against the key itself: the stored label is only what the server says it is.
+    if (fingerprintOfKey(target.publicKey) !== body.publicKeyFingerprint) {
       throw new ConflictException({ code: "KEY_CHANGED", message: "The recipient's key changed; verify it again" });
     }
 

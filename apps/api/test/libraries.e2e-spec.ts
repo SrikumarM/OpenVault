@@ -5,7 +5,7 @@ import { hash } from "@node-rs/argon2";
 import request from "supertest";
 import { PrismaService } from "../src/common/prisma.service";
 import { RbacService } from "../src/rbac/rbac.service";
-import { ORIGIN, createApp, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, fp, resetState, rnd } from "./helpers";
 
 interface Session {
   userId: string;
@@ -22,8 +22,9 @@ describe("template libraries: a personal one and the organization's", () => {
 
   async function userSession(email: string, isOwner = false): Promise<Session> {
     const authKey = rnd(32);
-    const fingerprint = rnd(32);
-    const user = await prisma.user.create({ data: { email, status: "ACTIVE", authHash: await hash(authKey), publicKey: Buffer.from(rnd(32), "base64url"), publicKeyFingerprint: fingerprint } });
+    const publicKey = rnd(32);
+    const fingerprint = fp(publicKey);
+    const user = await prisma.user.create({ data: { email, status: "ACTIVE", authHash: await hash(authKey), publicKey: Buffer.from(publicKey, "base64url"), publicKeyFingerprint: fingerprint } });
     await prisma.membership.create({ data: { orgId, userId: user.id, isOwner } });
     const res = await http().post("/api/v1/auth/login").set("Origin", ORIGIN).send({ email, authKey }).expect(200);
     return { userId: user.id, cookie: res.headers["set-cookie"] as unknown as string[], csrf: res.body.csrfToken, fingerprint };

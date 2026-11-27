@@ -78,8 +78,20 @@ export class VaultsController {
   @Get("vaults")
   async list(@Req() req: AuthedRequest) {
     const userId = req.session.userId;
+    const now = new Date();
+    // A shared vault is listed only while the share lasts: its envelope outlives an expired grant until someone removes it.
+    const shares = await this.prisma.grant.findMany({
+      where: {
+        userId,
+        effect: "ALLOW",
+        scopeType: "vault",
+        AND: [{ OR: [{ validFrom: null }, { validFrom: { lte: now } }] }, { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }],
+      },
+      select: { scopeId: true },
+      distinct: ["scopeId"],
+    });
     const vaults = await this.prisma.vault.findMany({
-      where: { kind: "STANDARD", OR: [{ ownerId: userId }, { envelopes: { some: { userId } } }] },
+      where: { kind: "STANDARD", OR: [{ ownerId: userId }, { id: { in: shares.map((g) => g.scopeId) }, envelopes: { some: { userId } } }] },
       include: { envelopes: { where: { userId }, orderBy: { keyVersion: "asc" } } },
       orderBy: { createdAt: "asc" },
     });

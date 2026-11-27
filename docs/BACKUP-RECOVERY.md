@@ -277,8 +277,8 @@ What this does and does not protect against:
 ## Rotating secrets
 
 - Database or Redis password: change in `deploy/.env`, restart the db stack, then the app stack.
-- `SETUP_TOKEN`: only needed for first run; remove it from the environment afterwards if you prefer
-  (production requires it to be set, so replace it with a new random value instead of deleting).
+- `SETUP_TOKEN`: only used for first run and restore on a new server, but production requires it to be set, so
+  replace it with a new random value instead of deleting it.
 - `AUDIT_HMAC_KEY`: do not rotate. It seals people's two-step secrets and backup destination credentials, and keys
   the audit chain; a new key locks everyone out of two-step sign-in, stops every backup destination from opening, and
   makes older backups refuse to restore (`KEY_MISMATCH`).

@@ -66,6 +66,8 @@ model User {
   publicKey            Bytes?
   publicKeyFingerprint String?
   wrappedPrivateKey    Bytes? // wrapped by AK
+  // Key fingerprints this person checked with colleagues, encrypted under their AK (opaque here).
+  keyPinsCt            Bytes?
 
   // TOTP second factor. The secret is encrypted at rest with a key derived from the server secret.
   totpSecretEnc    Bytes?

@@ -87,6 +87,8 @@ export class ItemsController {
         const seq = await nextSeq(tx, vaultId);
         // Checked under the vault lock, so a key rotation cannot slip in between.
         await this.scopes.assertItemKey(vaultId, body.folderId, body.id, unb64(body.wrappedDek), body.keyVersion, tx);
+        // Item and folder ids share the scope key's scopeId slot, so an id taken by a folder (in any vault) is taken.
+        if (await tx.folder.findUnique({ where: { id: body.id }, select: { id: true } })) throw idTaken();
         const created = await tx.item.create({
           data: {
             id: body.id,
@@ -310,6 +312,8 @@ export class ItemsController {
       const folder = await this.prisma.$transaction(async (tx) => {
         const seq = await nextSeq(tx, vaultId);
         await this.scopes.assertFolderKey(vaultId, body.id, body.parentId, unb64(body.nameCt), tx);
+        // Likewise an id taken by an item (in any vault) is taken for folders.
+        if (await tx.item.findUnique({ where: { id: body.id }, select: { id: true } })) throw idTaken();
         const created = await tx.folder.create({
           data: { id: body.id, vaultId, parentId: body.parentId, nameCt: unb64(body.nameCt), revision: 1, seq },
         });

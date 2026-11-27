@@ -13,6 +13,7 @@ passwords or item contents.
 | `auth.password_change` | master password changed (all sessions revoked) | |
 | `auth.recover` | recovery with the Recovery Key | |
 | `auth.register.open` / `auth.register.invite` / `auth.register.activate` | account created through open registration, an invitation, or activation of an admin-created account (by link or at the first sign-in with a temporary password) | `via: "temporary_password"`, `ownPassword`; `roles` given with an invitation |
+| `account.key_pins_update` | someone saved the key fingerprints they checked (encrypted; the server cannot read them) | |
 | `auth.mfa_enable` / `auth.mfa_disable` | two-step verification turned on or off | `at: "sign-in"` when set up during sign-in (required by policy); failures are logged too |
 | `settings.registration.update` | allowed registration methods changed | new list |
 | `member.create` / `member.invite` | admin-created account / invitation issued | `method: "temporary_password"`, `mustChange`, `roles` chosen in Add user |

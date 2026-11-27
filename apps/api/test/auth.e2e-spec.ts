@@ -3,12 +3,12 @@ import type { INestApplication } from "@nestjs/common";
 import request from "supertest";
 import { AuditService } from "../src/audit/audit.service";
 import { PrismaService } from "../src/common/prisma.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 
 describe("setup, login, session", () => {
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
-  const post = (path: string) => http().post(`/api/v1${path}`).set("Origin", ORIGIN);
+  const post = (path: string) => http().post(`/api/v1${path}`).set("Origin", ORIGIN).set(SETUP);
 
   beforeAll(async () => {
     app = await createApp();
@@ -46,8 +46,8 @@ describe("setup, login, session", () => {
       const weak = { ...keyMaterial("a@example.com"), kdfParams: { alg: "argon2id", m: 1024, t: 1, p: 1 } };
       expect((await post("/setup").send(weak).expect(400)).body.error.code).toBe("VALIDATION_ERROR");
       await post("/setup").send({ ...keyMaterial("a@example.com"), isAdmin: true }).expect(400);
-      await http().post("/api/v1/setup").set("Origin", "http://evil.example").send(keyMaterial("a@example.com")).expect(403);
-      await http().post("/api/v1/setup").send(keyMaterial("a@example.com")).expect(403);
+      await http().post("/api/v1/setup").set(SETUP).set("Origin", "http://evil.example").send(keyMaterial("a@example.com")).expect(403);
+      await http().post("/api/v1/setup").set(SETUP).send(keyMaterial("a@example.com")).expect(403);
     });
 
     it("stores a hash of the auth key, never the key itself", async () => {

@@ -5,7 +5,7 @@ import type { INestApplication } from "@nestjs/common";
 import { hash } from "@node-rs/argon2";
 import request from "supertest";
 import { PrismaService } from "../src/common/prisma.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, fp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 
 interface Session {
   userId: string;
@@ -40,7 +40,7 @@ describe("organization features", () => {
   let prisma: PrismaService;
   let orgId: string;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
 
   async function login(email: string, authKey: string): Promise<Session> {
     const res = await post("/auth/login").send({ email, authKey }).expect(200);
@@ -53,8 +53,9 @@ describe("organization features", () => {
   const confirm = (s: Session) => as(s).write("post", "/auth/step-up").send({ authKey: s.authKey }).expect(204);
   async function member(email: string, roleKey?: string, publicKey = true): Promise<Session> {
     const authKey = rnd(32);
+    const pk = rnd(32);
     const user = await prisma.user.create({
-      data: { email, status: "ACTIVE", authHash: await hash(authKey), ...(publicKey ? { publicKey: Buffer.from(rnd(32), "base64url"), publicKeyFingerprint: rnd(16) } : {}) },
+      data: { email, status: "ACTIVE", authHash: await hash(authKey), ...(publicKey ? { publicKey: Buffer.from(pk, "base64url"), publicKeyFingerprint: fp(pk) } : {}) },
     });
     const m = await prisma.membership.create({ data: { orgId, userId: user.id } });
     if (roleKey) {

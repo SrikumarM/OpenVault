@@ -1,6 +1,6 @@
 "use client";
 
-import { createEscrowKey, issueRecoveryKey, openEscrowedAccountKey } from "@pm/crypto";
+import { createEscrowKey, fingerprint, fromB64u, issueRecoveryKey, openEscrowedAccountKey } from "@pm/crypto";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Button, Card, ErrorText, Field } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
@@ -34,7 +34,11 @@ export function EscrowAdminCard() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const load = useCallback(async () => setStatus(await api<Status>("GET", "/escrow")), []);
+  // the fingerprint of the key the server serves now, worked out here rather than taken from the server's label
+  const load = useCallback(async () => {
+    const s = await api<Status>("GET", "/escrow");
+    setStatus({ ...s, fingerprint: s.publicKey ? await fingerprint(fromB64u(s.publicKey)) : null });
+  }, []);
   useEffect(() => {
     load().catch(() => undefined);
   }, [load]);
@@ -61,7 +65,7 @@ export function EscrowAdminCard() {
       setShown({
         title: "Escrow Key (shown once)",
         secret: key.escrowKey,
-        hint: "Store this offline, for example printed or on an encrypted drive, and never on this server. Anyone who holds it can recover enrolled members. If you lose it, disable escrow and enable it again.",
+        hint: `Its fingerprint is ${key.fingerprint}. Write it down with the key and give it to members so they can check it before they join (in Your account → Recovery). Store this offline, for example printed or on an encrypted drive, and never on this server. Anyone who holds it can recover enrolled members. If you lose it, disable escrow and enable it again.`,
       });
     });
   };
@@ -130,7 +134,7 @@ export function EscrowAdminCard() {
 
       <p className="mb-3 text-sm text-muted">
         {status.enabled
-          ? `Escrow is on. Key fingerprint: ${status.fingerprint}. Give it to members so they can check it before they join (in Your account → Recovery).`
+          ? `Escrow is on. Give members the fingerprint shown with the Escrow Key when escrow was enabled, not one read from this page. The key this server hands out now has fingerprint ${status.fingerprint}; if that differs from your record, the key was replaced, so disable escrow.`
           : "Escrow is off. Without it, a lost vault passphrase and Recovery Key mean lost data. That is the zero-knowledge guarantee."}
       </p>
 

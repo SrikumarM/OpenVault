@@ -153,7 +153,7 @@ export class RbacService implements OnModuleInit {
     if (!roleIds.length) return [];
     const { orgId: inviterOrg, permissions: held } = await this.access.orgPermissions(inviter);
     if (inviterOrg !== orgId || !held.has("role.assign")) return [];
-    const roles = await db.role.findMany({ where: { orgId, id: { in: roleIds }, NOT: { key: BASELINE_ROLE_KEY } }, include: { permissions: true } });
+    const roles = await db.role.findMany({ where: { orgId, id: { in: roleIds }, OR: [{ key: null }, { key: { not: BASELINE_ROLE_KEY } }] }, include: { permissions: true } });
     return roles
       .map((r) => ({ id: r.id, name: r.name, permissions: r.permissions.map((p) => p.permission) }))
       .filter((r) => r.permissions.every((p) => roleAssignable(p) && held.has(p)));

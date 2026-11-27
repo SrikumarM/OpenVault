@@ -34,8 +34,8 @@ To serve other machines, put an HTTPS proxy on the host in front of `127.0.0.1:8
 works with the three-stack layout, not with this one. Keep the port on `127.0.0.1`: clients must never reach it
 directly (see [Allowed addresses and proxies](#allowed-addresses-and-proxies)).
 
-- **First run:** the setup page asks for `SETUP_TOKEN`. Remove the token from `.env` afterwards only if you also
-  change `NODE_ENV`; the API requires one in production.
+- **First run:** the setup page asks for `SETUP_TOKEN`. Keep it in `.env`: the API requires one in production. In
+  development and tests, when it is unset, the API prints a random token to its console at each start until setup is done.
 - **Data:** the database volume defaults to `pm-db_pg_data`, the volume of the earlier database stack, so accounts and
   vaults carry over. Do not run both stacks at once against it (`docker compose -f docker-compose.db.yml down` first).
 - **Migrations** run when the API container starts.

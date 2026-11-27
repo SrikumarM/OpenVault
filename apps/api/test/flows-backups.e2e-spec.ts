@@ -13,7 +13,7 @@ import { BackupService } from "../src/backups/backup.service";
 import type { OAuthSecrets } from "../src/backups/oauth";
 import { PrismaService } from "../src/common/prisma.service";
 import { RedisService } from "../src/common/redis.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 
 interface Session {
   userId: string;
@@ -45,7 +45,7 @@ describe("backup flows", () => {
   let orgId: string;
   let owner: Session;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const redis = () => app.get(RedisService).client;
 
   async function login(email: string, authKey: string): Promise<Session> {
@@ -405,7 +405,7 @@ describe("backup flows", () => {
     await resetState(app);
     await service.ensureKeyCheck();
     const { uploadId } = (await post("/setup/restore/uploads").expect(201)).body;
-    const put = (offset: number) => http().put(`/api/v1/setup/restore/uploads/${uploadId}?offset=${offset}`).set("Origin", ORIGIN).set("Content-Type", "application/octet-stream").send(Buffer.from("piece"));
+    const put = (offset: number) => http().put(`/api/v1/setup/restore/uploads/${uploadId}?offset=${offset}`).set("Origin", ORIGIN).set(SETUP).set("Content-Type", "application/octet-stream").send(Buffer.from("piece"));
     await put(0).expect(200);
     await post("/setup").send(keyMaterial("someone@example.com")).expect(201);
     expect(code(await put(5).expect(409))).toBe("SETUP_COMPLETED");

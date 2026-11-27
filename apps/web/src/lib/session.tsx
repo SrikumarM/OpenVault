@@ -16,7 +16,7 @@ import { startAuthentication } from "@simplewebauthn/browser";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, setCsrf, setUnauthenticatedHandler } from "./api";
 import { useAutoLock, type AutoLock, type LockReason } from "./autolock";
-import { getWithPrf } from "./webauthn-prf";
+import { evaluate, getWithPrf } from "./webauthn-prf";
 
 interface State {
   status: "loading" | "anonymous" | "locked" | "unlocked";
@@ -34,7 +34,7 @@ interface State {
 }
 
 type SignInReply = { csrfToken: string; user: { email: string }; keys: LoginKeys; trustOffer?: { days: number } };
-type PasskeyReply = SignInReply & { passkey: { credentialId: string; envelope: string } };
+type PasskeyReply = SignInReply & { passkey: { credentialId: string; envelope: string; salt: string } };
 
 /**
  * What to tell someone whose session ended without their asking, on the sign-in screen. Nothing when they signed out
@@ -77,8 +77,9 @@ interface Ctx extends State {
   /**
    * No password: the passkey proves who you are and, through PRF, also opens the vault (unless the account has a
    * separate vault passphrase: then only that opens it). Throws `PASSKEY_MFA_REQUIRED` when a code is needed too.
+   * No email is sent: the device offers its own passkeys, and the server's first answer is the same for everyone.
    */
-  signInWithPasskey(email: string): Promise<void>;
+  signInWithPasskey(email?: string): Promise<void>;
   /** The code for a passkey sign-in that asked for one. */
   completePasskeyMfa(code: string): Promise<void>;
   /** Yes or no to "trust this browser". */
@@ -237,12 +238,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
    * passkey cannot open it (no PRF output from this device), an account with a passphrase waits at "Vault locked".
    */
   const afterPasskey = useCallback(
-    async (res: PasskeyReply, prf: Uint8Array | null) => {
+    async (res: PasskeyReply, prf: Uint8Array | null, salt: string) => {
       const trustOffer = res.trustOffer ?? null;
       const separate = hasVaultPassphrase(res.keys);
       try {
-        if (!prf || !res.passkey.envelope) throw new Error("no PRF output");
-        const accountKey = await unwrapAccountKeyFromPasskey(prf, res.passkey.envelope, res.passkey.credentialId);
+        // a passkey registered before the shared sign-in salt has its own: ask that one credential again (a second prompt)
+        const output = prf && res.passkey.salt && res.passkey.salt !== salt ? await evaluate(res.passkey.credentialId, fromB64u(res.passkey.salt)) : prf;
+        if (!output || !res.passkey.envelope) throw new Error("no PRF output");
+        const accountKey = await unwrapAccountKeyFromPasskey(output, res.passkey.envelope, res.passkey.credentialId);
         await adopt(res.user.email, res.csrfToken, await unlockWithAccountKey(accountKey, res.keys), separate);
         setState((s) => ({ ...s, trustOffer }));
       } catch {
@@ -258,25 +261,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [adopt],
   );
 
-  // A passkey sign-in waiting for a code: the server's ticket and the passkey's PRF output (kept in memory only).
-  const pendingPasskey = useRef<{ ticket: string; prf: Uint8Array | null } | null>(null);
+  // A passkey sign-in waiting for a code: the server's ticket and the passkey's PRF output and input (kept in memory only).
+  const pendingPasskey = useRef<{ ticket: string; prf: Uint8Array | null; salt: string } | null>(null);
 
   const signInWithPasskey = useCallback(
-    async (email: string) => {
-      const { challengeId, options, prfSalts } = await api<{ challengeId: string; options: object; prfSalts: Record<string, string> }>("POST", "/auth/passkeys/login/options", { email });
-      const { response, prf } = await getWithPrf(options, prfSalts);
+    async () => {
+      const { challengeId, options, prfSalt } = await api<{ challengeId: string; options: object; prfSalt: string }>("POST", "/auth/passkeys/login/options", {});
+      const { response, prf } = await getWithPrf(options, prfSalt);
       let res: PasskeyReply;
       try {
         res = await api<PasskeyReply>("POST", "/auth/passkeys/login", { challengeId, response });
       } catch (e) {
         const ticket = e instanceof ApiError && e.code === "MFA_REQUIRED" ? (e.details as { ticket?: string } | undefined)?.ticket : undefined;
         if (ticket) {
-          pendingPasskey.current = { ticket, prf };
+          pendingPasskey.current = { ticket, prf, salt: prfSalt };
           throw new ApiError(401, "PASSKEY_MFA_REQUIRED", "Enter the code from your authenticator app");
         }
         throw e;
       }
-      await afterPasskey(res, prf);
+      await afterPasskey(res, prf, prfSalt);
     },
     [afterPasskey],
   );
@@ -287,7 +290,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (!pending) throw new ApiError(0, "TICKET_EXPIRED", "Sign in with your passkey again");
       const res = await api<PasskeyReply>("POST", "/auth/passkeys/login/mfa", { ticket: pending.ticket, totp: code });
       pendingPasskey.current = null;
-      await afterPasskey(res, pending.prf);
+      await afterPasskey(res, pending.prf, pending.salt);
     },
     [afterPasskey],
   );

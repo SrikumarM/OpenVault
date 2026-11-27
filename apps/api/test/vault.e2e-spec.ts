@@ -111,6 +111,13 @@ describe("vaults, items, folders, sync", () => {
       const body = itemBody();
       await as(alice).write("post", `/vaults/${vaultId}/items`).send(body).expect(201);
       await as(alice).write("post", `/vaults/${vaultId}/items`).send(body).expect(409);
+
+      // nor an id another vault uses for the other kind: it would take that folder's or item's place as a share
+      const bobVault = await newVault(bob);
+      const folderId = randomUUID();
+      await as(alice).write("post", `/vaults/${vaultId}/folders`).send({ id: folderId, parentId: null, nameCt: rnd(30) }).expect(201);
+      expect((await as(bob).write("post", `/vaults/${bobVault}/items`).send(itemBody({ id: folderId })).expect(409)).body.error.code).toBe("ID_TAKEN");
+      expect((await as(bob).write("post", `/vaults/${bobVault}/folders`).send({ id: body.id, parentId: null, nameCt: rnd(30) }).expect(409)).body.error.code).toBe("ID_TAKEN");
     });
   });
 

@@ -14,13 +14,15 @@ import {
 import { clsx } from "clsx";
 import { Fingerprint, ListFilter, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { KeyStatus, useKeyCheck } from "@/components/key-check";
 import { Modal } from "@/components/modal";
 import { Badge, Button, ErrorText, Notice, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { folderList, folderPath, loadVaultData, type VaultData } from "@/lib/items";
-import { fingerprintOf, lookupRecipient, removeFromScope, type Recipient } from "@/lib/scope-share";
+import { pinKeys } from "@/lib/key-pins";
+import { checkFound, lookupRecipient, memoLookup, removeFromScope, type Recipient } from "@/lib/scope-share";
 import { useSession } from "@/lib/session";
-import { FIELD_LABEL, MAX_SYNC_ITEMS, MAX_SYNC_REMOVALS, OP_LABEL, checkRecipients, describeConditions, executeSync, matchingItems, planSync, type KeyProblem, type SyncPlan } from "@/lib/share-rules";
+import { FIELD_LABEL, MAX_SYNC_ITEMS, MAX_SYNC_REMOVALS, OP_LABEL, checkRecipients, describeConditions, executeSync, matchingItems, planSync, ruleVerifier, type KeyProblem, type SyncPlan } from "@/lib/share-rules";
 import { useDialogs } from "@/components/dialogs";
 import { formatDate } from "@/lib/format";
 import { When } from "@/components/time-zone";
@@ -180,7 +182,7 @@ function RuleEditor({ rule, vaults, onClose, onSaved }: { rule: Loaded | null; v
   const [conditions, setConditions] = useState<ShareRuleCondition[]>(start?.conditions ?? [{ field: "tag", op: "is", value: "" }]);
   const [recipients, setRecipients] = useState<ShareRuleRecipient[]>(start?.recipients ?? []);
   const [data, setData] = useState<VaultData | null>(null);
-  const [found, setFound] = useState<(Recipient & { fp: string }) | null>(null);
+  const [found, setFound] = useState<(Recipient & { fp: string; changed: boolean; known: boolean }) | null>(null);
   const [level, setLevel] = useState<"read" | "edit">("read");
   const [ends, setEnds] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -202,8 +204,8 @@ function RuleEditor({ rule, vaults, onClose, onSaved }: { rule: Loaded | null; v
     const email = String(new FormData(e.currentTarget).get("email") ?? "").trim();
     setError(null);
     try {
-      const who = await lookupRecipient(email);
-      setFound({ ...who, fp: await fingerprintOf(who) });
+      if (!account) return;
+      setFound(await checkFound(account.accountKey, await lookupRecipient(email)));
     } catch (err) {
       setFound(null);
       setError(err instanceof ApiError && err.status === 404 ? "No colleague with that address." : msg(err));
@@ -332,6 +334,7 @@ function RuleEditor({ rule, vaults, onClose, onSaved }: { rule: Loaded | null; v
                 <Fingerprint className="h-4 w-4 shrink-0 text-brand" aria-hidden />
                 {found.fp}
               </code>
+              <KeyStatus changed={found.changed} known={found.known} />
               <div className="flex flex-wrap items-end gap-2">
                 <select aria-label="Access level" value={level} onChange={(e) => setLevel(e.target.value as "read" | "edit")} className={inputClass + " !w-auto"}>
                   <option value="read">Read only</option>
@@ -341,6 +344,8 @@ function RuleEditor({ rule, vaults, onClose, onSaved }: { rule: Loaded | null; v
                 <Button
                   type="button"
                   onClick={() => {
+                    // A pin lost here only means being asked again later; the rule keeps its own copy.
+                    if (account) void pinKeys(account.accountKey, { [found.userId]: found.fp }).catch(() => undefined);
                     if (!recipients.some((x) => x.userId === found.userId))
                       setRecipients([...recipients, { userId: found.userId, email: found.email, fingerprint: found.fp, level, expiresAt: ends ? new Date(`${ends}T23:59:59`).toISOString() : null }]);
                     setFound(null);
@@ -384,6 +389,7 @@ function RuleEditor({ rule, vaults, onClose, onSaved }: { rule: Loaded | null; v
 /** What a sync will do, shown first; then it does it, one item at a time. */
 function SyncDialog({ rule, vault, onClose, onDone }: { rule: Loaded & { def: ShareRuleDef }; vault: OpenedVault; onClose: () => void; onDone: (text: string) => void }) {
   const { account } = useSession();
+  const keyCheck = useKeyCheck();
   const [state, setState] = useState<{ data: VaultData; plan: SyncPlan; people: Map<string, Recipient>; problems: KeyProblem[] } | null>(null);
   const [def, setDef] = useState(rule.def);
   const [revision, setRevision] = useState(rule.revision);
@@ -410,6 +416,7 @@ function SyncDialog({ rule, vault, onClose, onDone }: { rule: Loaded & { def: Sh
     const next: ShareRuleDef = { ...def, recipients: def.recipients.map((r) => (r.userId === p.recipient.userId ? { ...r, fingerprint: p.now! } : r)) };
     try {
       await api("PUT", `/share-rules/${rule.id}`, { baseRevision: revision, ruleCt: await encryptShareRule(account.accountKey, rule.id, revision + 1, next), recipients: next.recipients.map(toServer) });
+      await pinKeys(account.accountKey, { [p.recipient.userId]: p.now });
       setRevision(revision + 1);
       setDef(next);
     } catch (e) {
@@ -418,12 +425,14 @@ function SyncDialog({ rule, vault, onClose, onDone }: { rule: Loaded & { def: Sh
   }
 
   async function run() {
-    if (!state) return;
+    if (!state || !keyCheck) return;
     setError(null);
     try {
       const r = await executeSync(rule.id, vault, state.data, state.plan, state.people, {
         removeStale,
         ruleRecipients: def.recipients.map((x) => x.userId),
+        // Nobody is asked during a sync: only keys already pinned or recorded in this rule are used.
+        check: { ...(await keyCheck()), verify: ruleVerifier(def) },
         onProgress: (done, total) => setProgress([done, total]),
       });
       const parts = [`Shared ${r.shared} ${r.shared === 1 ? "item" : "items"}`];
@@ -531,6 +540,7 @@ function SyncDialog({ rule, vault, onClose, onDone }: { rule: Loaded & { def: Sh
 
 /** Deleting a rule leaves what it shared shared, unless you choose to stop that too. */
 function DeleteRuleDialog({ rule, vault, onClose, onDone }: { rule: Loaded; vault: OpenedVault | null; onClose: () => void; onDone: (text: string) => void }) {
+  const keyCheck = useKeyCheck();
   const [unshare, setUnshare] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -540,18 +550,29 @@ function DeleteRuleDialog({ rule, vault, onClose, onDone }: { rule: Loaded; vaul
     setError(null);
     try {
       let stopped = 0;
+      const failed: { title: string; reason: string }[] = [];
       if (unshare && vault && rule.items.length) {
+        if (!keyCheck) throw new Error("Unlock your vault first");
         const data = await loadVaultData(vault);
         const ids = new Set(rule.recipients.map((r) => r.userId));
+        // Nobody is asked here: only keys already pinned or recorded in this rule are used; the rest fail before removal.
+        const check = { ...(await keyCheck()), verify: ruleVerifier(rule.def) };
+        const lookup = memoLookup();
         for (const itemId of rule.items) {
           const scope = data.scopes.get(itemId);
           const leaving = scope && scope.scopeType === "ITEM" ? scope.members.map((m) => m.userId).filter((id) => ids.has(id)) : [];
           if (scope && leaving.length) {
-            await removeFromScope(vault, data, scope, leaving);
-            stopped++;
+            try {
+              await removeFromScope(vault, data, scope, leaving, check, lookup);
+              stopped++;
+            } catch (err) {
+              failed.push({ title: data.items.get(itemId)?.data.title ?? "(deleted item)", reason: msg(err) });
+            }
           }
         }
       }
+      // Keep the rule while some of what it shared is still shared, so trying again can finish the job.
+      if (failed.length) throw new Error(`Stopped sharing ${stopped}, but not ${failed.length} (${failed[0]!.title}: ${failed[0]!.reason}) The rule was kept; untick the box to delete it anyway.`);
       await api("DELETE", `/share-rules/${rule.id}`);
       onDone(stopped ? `Deleted the rule and stopped sharing ${stopped} ${stopped === 1 ? "item" : "items"}.` : "Deleted the rule. What it shared stays shared.");
     } catch (err) {

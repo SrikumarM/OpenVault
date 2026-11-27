@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, Patch, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, Patch, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
 import {
   addScopeMemberSchema,
   createScopeSchema,
@@ -21,6 +21,7 @@ import { Prisma, type ScopeKey, type ScopeType } from "@prisma/client";
 import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
+import { fingerprintOfKey } from "../auth/key-material";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { notify } from "../notifications/notifications";
@@ -92,7 +93,8 @@ export class ScopesController {
     const sameOrg = !!mine && !!target?.memberships.some((m) => m.orgId === mine.orgId && !m.suspendedAt);
     if (!target || target.status !== "ACTIVE" || !target.publicKey || !sameOrg) throw notFound();
     if (target.id === vault.ownerId) throw new BadRequestException({ code: "INVALID_RECIPIENT", message: "The owner already has everything in this vault" });
-    if (target.publicKeyFingerprint !== fingerprint) throw new ConflictException({ code: "KEY_CHANGED", message: "The recipient's key changed; verify it again" });
+    // Against the key itself: the stored label is only what the server says it is.
+    if (fingerprintOfKey(target.publicKey) !== fingerprint) throw new ConflictException({ code: "KEY_CHANGED", message: "The recipient's key changed; verify it again" });
     return target;
   }
 
@@ -371,6 +373,15 @@ export class ScopesController {
       const grants = await this.prisma.grant.findMany({ where: { userId: me, scopeType: grantScope(s.scopeType), scopeId: s.scopeId } });
       const live = grants.filter((g) => !g.expiresAt || g.expiresAt > now);
       if (!live.length) continue;
+      // The same check as opening it: an organization Deny, or roles without the right, win over the share (ADR-017, ADR-018).
+      const item = s.scopeType === "ITEM" ? await this.prisma.item.findFirst({ where: { id: s.scopeId, vaultId: s.vaultId }, select: { folderId: true } }) : null;
+      const at = s.scopeType === "FOLDER" ? { folderId: s.scopeId } : { folderId: item?.folderId ?? null, itemId: s.scopeId };
+      try {
+        for (const p of levelPermissions(s.scopeType, "read")) await this.access.require(me, s.vaultId, p, at);
+      } catch (err) {
+        if (err instanceof ForbiddenException || err instanceof NotFoundException) continue;
+        throw err;
+      }
       const vault = await this.prisma.vault.findUnique({ where: { id: s.vaultId }, select: { ownerId: true } });
       const owner = vault?.ownerId ? await this.prisma.user.findUnique({ where: { id: vault.ownerId }, select: { email: true } }) : null;
       const vs = await this.scopes.load(s.vaultId);

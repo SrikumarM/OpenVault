@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   BadRequestException,
   Body,
@@ -35,6 +35,8 @@ import { AuthedRequest, SessionGuard } from "./guards";
 
 const CHALLENGE_TTL_S = 300;
 const MAX_PASSKEYS = 10;
+/** PRF input for sign-in passkeys: @pm/crypto PASSKEY_SIGNIN_SALT (repeated, as @pm/crypto is not a runtime dependency). */
+export const PASSKEY_SIGNIN_SALT = "NeYbIMYqOd_lWK7JpUQsJCDX7PKIl8S81iEjU0a-Bjo";
 
 /**
  * WebAuthn as a second factor. A passkey cannot unlock the vault: the vault key comes from the master
@@ -75,8 +77,9 @@ export class PasskeyService {
       userID: new TextEncoder().encode(user.id),
       attestationType: "none",
       excludeCredentials: existing.map((c) => ({ id: c.credentialId, transports: c.transports })),
-      // A passkey that can sign in on its own must prove the user is present AND verified (PIN or biometric).
-      authenticatorSelection: { residentKey: "discouraged", userVerification: signIn ? "required" : "preferred" },
+      // A passkey that can sign in on its own must prove the user is present AND verified (PIN or biometric), and be
+      // discoverable: sign-in asks without naming any credential, so the authenticator has to find it by itself.
+      authenticatorSelection: { residentKey: signIn ? "required" : "discouraged", userVerification: signIn ? "required" : "preferred" },
     });
     await this.keep("reg", user.id, options.challenge);
     return options;
@@ -120,27 +123,15 @@ export class PasskeyService {
   }
 
   /**
-   * Passkey-only sign-in, step 1. Takes only an email, so unknown emails and accounts without a sign-in passkey get a
-   * deterministic fake credential of the same shape, which keeps the answer from revealing who has an account.
+   * Passkey-only sign-in, step 1. Takes nothing and names no credential (discoverable sign-in): the answer is the same
+   * for everyone, so it cannot reveal who has an account or which passkeys they hold. The authenticator picks the
+   * credential; step 2 finds it by id.
    */
-  async signInOptions(email: string) {
-    const user = await this.prisma.user.findUnique({ where: { email }, select: { id: true, status: true } });
-    const creds =
-      user?.status === "ACTIVE"
-        ? await this.prisma.webAuthnCredential.findMany({ where: { userId: user.id, prfEnvelope: { not: null } }, orderBy: { createdAt: "asc" } })
-        : [];
-    const fake = (label: string) => createHmac("sha256", this.config.AUDIT_HMAC_KEY).update(`${label}:${email}`).digest().toString("base64url");
-    const list = creds.length
-      ? creds.map((c) => ({ id: c.credentialId, transports: c.transports as never, salt: Buffer.from(c.prfSalt ?? []).toString("base64url") }))
-      : [{ id: fake("pk-fake-id"), transports: undefined, salt: fake("pk-fake-salt") }];
-    const options = await generateAuthenticationOptions({
-      rpID: this.rpID,
-      allowCredentials: list.map((c) => ({ id: c.id, transports: c.transports })),
-      userVerification: "required",
-    });
+  async signInOptions() {
+    const options = await generateAuthenticationOptions({ rpID: this.rpID, allowCredentials: [], userVerification: "required" });
     const challengeId = randomBytes(16).toString("base64url");
     await this.redis.client.set(`wa:login:${challengeId}`, options.challenge, "EX", CHALLENGE_TTL_S);
-    return { challengeId, options, prfSalts: Object.fromEntries(list.map((c) => [c.id, c.salt])) };
+    return { challengeId, options, prfSalt: PASSKEY_SIGNIN_SALT };
   }
 
   /** Passkey-only sign-in, step 2. Returns the credential and its owner, or null. The challenge is single use. */

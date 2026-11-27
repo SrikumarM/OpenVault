@@ -4,7 +4,7 @@ import type { INestApplication } from "@nestjs/common";
 import request from "supertest";
 import { PrismaService } from "../src/common/prisma.service";
 import { RbacService } from "../src/rbac/rbac.service";
-import { ORIGIN, createApp, keyMaterial, resetState } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, SETUP } from "./helpers";
 
 interface Login {
   userId: string;
@@ -25,7 +25,7 @@ describe("roles, permissions and the menu", () => {
   let app: INestApplication;
   let prisma: PrismaService;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const as = (c: Login) => ({
     get: (p: string) => http().get(`/api/v1${p}`).set("Cookie", c.cookie),
     send: (m: "post" | "put" | "patch" | "delete", p: string) => http()[m](`/api/v1${p}`).set("Cookie", c.cookie).set("Origin", ORIGIN).set("x-csrf-token", c.csrf),

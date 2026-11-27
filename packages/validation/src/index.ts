@@ -461,6 +461,10 @@ export const auditQuerySchema = z
   .refine((q) => !(q.page && (q.before || q.after)), { message: "Use a page or a cursor, not both" });
 export type AuditQuery = z.infer<typeof auditQuerySchema>;
 
+/** Your checked key fingerprints, encrypted under your Account Key (about 1,500 colleagues fit). */
+export const keyPinsSchema = z.object({ keyPinsCt: b64u(16, 128 * 1024) }).strict();
+export type KeyPinsRequest = z.infer<typeof keyPinsSchema>;
+
 /** The same filters for the CSV download, which may hold more events. */
 export const auditExportSchema = z
   .object({ ...auditFilters, limit: z.coerce.number().int().min(1).max(5000).default(5000) })

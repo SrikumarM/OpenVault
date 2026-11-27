@@ -9,7 +9,7 @@ import { APP_CONFIG, type AppConfig } from "../src/common/config";
 import { PrismaService } from "../src/common/prisma.service";
 import { RedisService } from "../src/common/redis.service";
 import { SettingsService } from "../src/settings/settings.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 
 interface Session {
   userId: string;
@@ -32,7 +32,7 @@ describe("security: attacks through the API", () => {
   let orgId: string;
   let owner: Session;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const code = (r: { body: { error?: { code?: string } } }) => r.body.error?.code;
   const fresh = () => app.get(SettingsService).invalidate();
 
@@ -335,7 +335,7 @@ describe("security: attacks through the API", () => {
   it("setup and restore are closed once the server is set up", async () => {
     expect(code(await post("/setup").send(keyMaterial("attacker@example.com")).expect(409))).toBe("SETUP_COMPLETED");
     expect(code(await post("/setup/restore/uploads").expect(409))).toBe("SETUP_COMPLETED");
-    expect(code(await http().put(`/api/v1/setup/restore/uploads/${randomUUID()}?offset=0`).set("Origin", ORIGIN).set("Content-Type", "application/octet-stream").send(Buffer.alloc(10)).expect(409))).toBe("SETUP_COMPLETED");
+    expect(code(await http().put(`/api/v1/setup/restore/uploads/${randomUUID()}?offset=0`).set("Origin", ORIGIN).set(SETUP).set("Content-Type", "application/octet-stream").send(Buffer.alloc(10)).expect(409))).toBe("SETUP_COMPLETED");
     expect(code(await post("/setup/restore").send({ uploadId: randomUUID() }).expect(409))).toBe("SETUP_COMPLETED");
     expect(await prisma.user.count({ where: { email: "attacker@example.com" } })).toBe(0);
   });
@@ -343,7 +343,7 @@ describe("security: attacks through the API", () => {
   it("restore uploads refuse wrong offsets and ids that are not upload ids", async () => {
     await resetState(app); // a fresh server, where uploads are open
     const { uploadId } = (await post("/setup/restore/uploads").expect(201)).body;
-    const put = (id: string, offset: string, body = Buffer.alloc(8, 1)) => http().put(`/api/v1/setup/restore/uploads/${id}?offset=${offset}`).set("Origin", ORIGIN).set("Content-Type", "application/octet-stream").send(body);
+    const put = (id: string, offset: string, body = Buffer.alloc(8, 1)) => http().put(`/api/v1/setup/restore/uploads/${id}?offset=${offset}`).set("Origin", ORIGIN).set(SETUP).set("Content-Type", "application/octet-stream").send(body);
     for (const bad of ["8", "-1", "1e3", "abc", "0x10"]) expect(code(await put(uploadId, bad).expect(409))).toBe("OFFSET_MISMATCH");
     expect((await put(uploadId, "0").expect(200)).body.size).toBe(8);
     expect(code(await put(uploadId, "0").expect(409))).toBe("OFFSET_MISMATCH"); // the same piece again is not appended
@@ -355,15 +355,14 @@ describe("security: attacks through the API", () => {
     }
     expect(code(await put(randomUUID(), "0").expect(404))).toBe("NOT_FOUND");
     expect(code(await post("/setup/restore").send({ uploadId: "../../etc/passwd" }).expect(400))).toBe("VALIDATION_ERROR");
-    // with SETUP_TOKEN set, nothing works without it
-    config.SETUP_TOKEN = "a-test-setup-token-0123456789";
-    try {
-      expect(code(await post("/setup/restore/uploads").expect(403))).toBe("SETUP_TOKEN_INVALID");
-      expect(code(await put(uploadId, "8").expect(403))).toBe("SETUP_TOKEN_INVALID");
-      expect(code(await post("/setup").set("X-Setup-Token", "a-test-setup-token-01234567xx").send(keyMaterial("x@example.com")).expect(403))).toBe("SETUP_TOKEN_INVALID");
-    } finally {
-      config.SETUP_TOKEN = undefined;
-    }
+    // nothing works without the setup token, or with a wrong one
+    const bare = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+    const wrong = { "X-Setup-Token": `${SETUP["X-Setup-Token"]}x` };
+    expect(code(await bare("/setup/restore/uploads").expect(403))).toBe("SETUP_TOKEN_INVALID");
+    expect(code(await bare("/setup/restore/uploads").set(wrong).expect(403))).toBe("SETUP_TOKEN_INVALID");
+    expect(code(await http().put(`/api/v1/setup/restore/uploads/${uploadId}?offset=8`).set("Origin", ORIGIN).set("Content-Type", "application/octet-stream").send(Buffer.alloc(8, 1)).expect(403))).toBe("SETUP_TOKEN_INVALID");
+    expect(code(await bare("/setup").set(wrong).send(keyMaterial("x@example.com")).expect(403))).toBe("SETUP_TOKEN_INVALID");
+    expect(code(await bare("/setup/restore").send({ uploadId }).expect(403))).toBe("SETUP_TOKEN_INVALID");
   });
 
   // ---- OAuth callback ----

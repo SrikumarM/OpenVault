@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import { BadRequestException, Injectable, UnauthorizedException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, UnauthorizedException } from "@nestjs/common";
 import { verify } from "@node-rs/argon2";
 import type { FirstSignInRequest } from "@pm/validation";
 import type { TemporaryPassword } from "@prisma/client";
+import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { PrismaService } from "../common/prisma.service";
 import { RedisService } from "../common/redis.service";
@@ -13,6 +14,10 @@ const TICKET_TTL_SECONDS = 15 * 60;
 export const TEMPORARY_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const key = (ticket: string) => `first-sign-in:${createHash("sha256").update(ticket).digest("hex")}`;
 const expired = () => new UnauthorizedException({ code: "SETUP_EXPIRED", message: "This sign-in has expired. Sign in again with your temporary password." });
+
+/** Sign-in details whose issuer could not give the account the access it now holds (AccessService.mayHandOver). */
+export const notTrusted = () =>
+  new ForbiddenException({ code: "CREDENTIAL_NOT_TRUSTED", message: "Your account has access these sign-in details cannot unlock. Ask an administrator who can give you that access to set new sign-in details." });
 
 /** A temporary password that still works: not used, not past its date. */
 export const live = (t: TemporaryPassword | null | undefined): t is TemporaryPassword => !!t && t.expiresAt > new Date();
@@ -32,6 +37,7 @@ export class FirstSignInService {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly audit: AuditService,
+    private readonly access: AccessService,
   ) {}
 
   async issue(userId: string): Promise<string> {
@@ -45,6 +51,7 @@ export class FirstSignInService {
     if (!userId) throw expired();
     const [user, temp] = await Promise.all([this.prisma.user.findUnique({ where: { id: userId } }), this.prisma.temporaryPassword.findUnique({ where: { userId } })]);
     if (!user || user.status !== "PENDING_ACTIVATION" || !live(temp)) throw expired();
+    if (!(await this.access.mayHandOver(temp.createdBy, userId))) throw notTrusted();
     if (temp.mustChange) {
       if (!body.reuseCheck) throw new BadRequestException({ code: "PASSWORD_CHANGE_REQUIRED", message: "Choose a password of your own" });
       if (await verify(temp.authHash, body.reuseCheck)) {

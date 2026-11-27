@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, open, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, HttpException, Inject, NotFoundException, Param, Post, Put, Query, Req } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, HttpException, Inject, Logger, NotFoundException, type OnApplicationBootstrap, Param, Post, Put, Query, Req } from "@nestjs/common";
 import { idSchema, setupRequestSchema, setupRestoreSchema, type SetupRequest, type SetupRestoreRequest, type SetupStatus } from "@pm/validation";
 import type { Request } from "express";
 import { releaseLock, RESTORE_LOCK, RESTORE_LOCK_SECONDS } from "../backups/backup-scheduler";
@@ -24,7 +24,12 @@ const UPLOAD_MAX_AGE_MS = 24 * 3600_000;
 const uploadPath = (id: string) => join(UPLOAD_DIR, `${id}.part`);
 
 @Controller("setup")
-export class SetupController {
+export class SetupController implements OnApplicationBootstrap {
+  private readonly log = new Logger(SetupController.name);
+  /** Setup and restore always need a token: without SETUP_TOKEN, a random one is made at each start and printed below. */
+  private readonly generated: boolean;
+  private readonly token: string;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
@@ -32,17 +37,26 @@ export class SetupController {
     private readonly rbac: RbacService,
     private readonly backups: BackupService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
-  ) {}
+  ) {
+    this.generated = !config.SETUP_TOKEN;
+    this.token = config.SETUP_TOKEN ?? randomBytes(24).toString("base64url");
+  }
+
+  /** Prints the generated token once per start, and only while setup is still open. */
+  async onApplicationBootstrap(): Promise<void> {
+    if (!this.generated) return;
+    const s = await this.prisma.instanceSettings.findUnique({ where: { id: 1 }, select: { setupCompleted: true } }).catch(() => null);
+    if (s?.setupCompleted) return;
+    this.log.warn(`First-run setup (or restore from a backup) needs this setup token: ${this.token} (set SETUP_TOKEN to choose your own)`);
+  }
 
   private async guard(req: Request, bucket = "setup", limit = 10): Promise<void> {
     if (!(await this.redis.allow(`${bucket}:${req.ip}`, limit, 60))) {
       throw new HttpException({ code: "RATE_LIMITED", message: "Too many requests" }, 429);
     }
-    if (this.config.SETUP_TOKEN) {
-      const sent = req.headers["x-setup-token"];
-      if (typeof sent !== "string" || !safeEqual(sent, this.config.SETUP_TOKEN)) {
-        throw new ForbiddenException({ code: "SETUP_TOKEN_INVALID", message: "Invalid setup token" });
-      }
+    const sent = req.headers["x-setup-token"];
+    if (typeof sent !== "string" || !safeEqual(sent, this.token)) {
+      throw new ForbiddenException({ code: "SETUP_TOKEN_INVALID", message: "Invalid setup token" });
     }
   }
 

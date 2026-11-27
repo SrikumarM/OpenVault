@@ -4,17 +4,21 @@ import type { OpenedVault } from "@pm/crypto";
 import { Fingerprint, ShieldCheck, Trash2, UserPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useDialogs } from "@/components/dialogs";
+import { KeyStatus, useKeyCheck } from "@/components/key-check";
 import { Modal } from "@/components/modal";
 import { Avatar, Button, ErrorText, inputClass } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import type { VaultData } from "@/lib/items";
-import { addToScope, lookupRecipient, removeFromScope, shareFirst, stopSharing, type Recipient, type ShareTarget as Target } from "@/lib/scope-share";
+import { pinKeys } from "@/lib/key-pins";
+import { addToScope, checkFound, lookupRecipient, removeFromScope, shareFirst, stopSharing, type Recipient, type ShareTarget as Target } from "@/lib/scope-share";
+import { useSession } from "@/lib/session";
 
 export interface ShareTarget extends Target {
   name: string;
 }
 
-type Found = Recipient;
+/** With the fingerprint worked out in this browser; the server's label for it is never shown. */
+type Found = Recipient & { fp: string; changed: boolean; known: boolean };
 
 const EXPIRY: [string, string][] = [
   ["", "Never"],
@@ -39,6 +43,8 @@ const msg = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Er
  */
 export function ShareDialog({ vault, data, target, onClose, onChanged }: { vault: OpenedVault; data: VaultData; target: ShareTarget; onClose: () => void; onChanged: () => Promise<void> }) {
   const { confirm } = useDialogs();
+  const { account } = useSession();
+  const keyCheck = useKeyCheck();
   const scope = data.scopes.get(target.scopeId) ?? null;
   const [found, setFound] = useState<Found | null>(null);
   const [level, setLevel] = useState<"read" | "edit">("read");
@@ -70,7 +76,8 @@ export function ShareDialog({ vault, data, target, onClose, onChanged }: { vault
     setError(null);
     setNote(null);
     try {
-      setFound(await lookupRecipient(email));
+      if (!account) return;
+      setFound(await checkFound(account.accountKey, await lookupRecipient(email)));
     } catch (err) {
       setFound(null);
       setError(err instanceof ApiError && err.status === 404 ? "No colleague with that address." : msg(err));
@@ -79,6 +86,9 @@ export function ShareDialog({ vault, data, target, onClose, onChanged }: { vault
 
   const share = (who: Found) =>
     run(async () => {
+      if (!account) throw new Error("Unlock your vault first");
+      // "It matches" is the check: remember it, so removals later need not ask about them again.
+      await pinKeys(account.accountKey, { [who.userId]: who.fp });
       const expiresAt = expiryFrom(expiry, date);
       // Already shared: the key sealed to one more person. First share: a new key, everything inside moved under it.
       if (scope) await addToScope(data, scope, who, level, expiresAt);
@@ -89,11 +99,11 @@ export function ShareDialog({ vault, data, target, onClose, onChanged }: { vault
 
   /** Removes a person, then replaces the key so the copy they had stops opening anything new. */
   async function remove(userId: string, email: string) {
-    if (!scope) return;
+    if (!scope || !keyCheck) return;
     if (!(await confirm({ title: `Remove ${email}?`, message: "They lose access at once. What they already saw cannot be taken back; anything new is protected by a fresh key.", confirmLabel: "Remove", destructive: true }))) return;
     const last = scope.members.every((m) => m.userId === userId);
     await run(async () => {
-      await removeFromScope(vault, data, scope, userId);
+      await removeFromScope(vault, data, scope, userId, await keyCheck());
     }, last ? `${email} was removed; the ${what} is no longer shared.` : `${email} was removed and the ${what}'s key was replaced.`);
   }
 
@@ -156,8 +166,9 @@ export function ShareDialog({ vault, data, target, onClose, onChanged }: { vault
               </p>
               <code className="flex items-center gap-2 break-all rounded-lg border border-line bg-panel p-2.5 font-mono text-xs">
                 <Fingerprint className="h-4 w-4 shrink-0 text-brand" aria-hidden />
-                {found.publicKeyFingerprint}
+                {found.fp}
               </code>
+              <KeyStatus changed={found.changed} known={found.known} />
               <div className="flex flex-wrap items-end gap-3">
                 <label className="space-y-1 text-sm">
                   <span className="block font-medium">Access</span>

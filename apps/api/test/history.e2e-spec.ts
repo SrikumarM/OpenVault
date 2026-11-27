@@ -316,6 +316,20 @@ describe("item history and the recycle bin", () => {
     expect(await prisma.itemVersion.count({ where: { vaultId: vault } })).toBe(0);
   });
 
+  it("purging an item leaves another vault's shared folder with the same id alone", async () => {
+    const alice = await userSession("alice@example.com");
+    const bob = await userSession("bob@example.com");
+    const vault = await newVault(alice);
+    const shared = await newFolder(alice, vault);
+    const kid = (k: string) => Buffer.from(JSON.stringify({ v: 1, alg: "A256GCM", kid: k }));
+    const key = await prisma.scopeKey.create({ data: { id: randomUUID(), vaultId: vault, scopeType: "FOLDER", scopeId: shared, parentWrap: kid("vk:1"), createdBy: alice.userId } });
+    // Creating such an item is refused now; a row from before that can still exist.
+    const mine = await newVault(bob);
+    await prisma.item.create({ data: { id: shared, vaultId: mine, type: "login", wrappedDek: Buffer.alloc(0), payloadCt: Buffer.alloc(0), keyVersion: 1, binned: true, deletedAt: new Date() } });
+    await as(bob).write("delete", `/items/${shared}/purge`).expect(200);
+    expect(await prisma.scopeKey.findUnique({ where: { id: key.id } })).not.toBeNull();
+  });
+
   it("files of an item in the bin cannot be downloaded, and survive until purge", async () => {
     const alice = await userSession("alice@example.com");
     const vault = await newVault(alice);

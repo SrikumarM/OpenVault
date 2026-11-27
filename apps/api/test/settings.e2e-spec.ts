@@ -8,7 +8,7 @@ import { PrismaService } from "../src/common/prisma.service";
 import { RedisService } from "../src/common/redis.service";
 import { SettingsService } from "../src/settings/settings.service";
 import { TrashService } from "../src/vault/trash.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 
 interface Session {
   userId: string;
@@ -38,7 +38,7 @@ describe("organization settings", () => {
   let prisma: PrismaService;
   let orgId: string;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
 
   async function login(email: string, authKey: string): Promise<Session> {
     const res = await post("/auth/login").send({ email, authKey }).expect(200);

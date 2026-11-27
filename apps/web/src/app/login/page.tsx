@@ -83,14 +83,12 @@ export default function Login() {
     }
   }
 
-  async function passkeyOnly(e: React.MouseEvent<HTMLButtonElement>) {
-    const typed = new FormData(e.currentTarget.form!).get("email");
-    const who = status === "locked" ? email : String(typed ?? "");
-    if (!who) return setError("Enter your email first");
+  // The browser offers its own passkeys; no email is sent, so the answer cannot reveal who has an account.
+  async function passkeyOnly() {
     setBusy(true);
     setError(null);
     try {
-      await signInWithPasskey(who);
+      await signInWithPasskey();
     } catch (err) {
       if (err instanceof ApiError && err.code === "PASSKEY_MFA_REQUIRED") {
         setPasskeyCode(true);

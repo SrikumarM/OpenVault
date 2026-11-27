@@ -18,7 +18,7 @@ import {
   type OpenedVault,
 } from "@pm/crypto";
 import request from "supertest";
-import { ORIGIN, createApp, resetState } from "./helpers";
+import { ORIGIN, createApp, resetState, SETUP } from "./helpers";
 
 interface Person {
   email: string;
@@ -31,7 +31,7 @@ interface Person {
 describe("encrypted attachments and notifications", () => {
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const as = (u: Person) => ({
     get: (p: string) => http().get(`/api/v1${p}`).set("Cookie", u.cookie),
     send: (m: "post" | "put" | "delete", p: string) => http()[m](`/api/v1${p}`).set("Cookie", u.cookie).set("Origin", ORIGIN).set("x-csrf-token", u.csrf),

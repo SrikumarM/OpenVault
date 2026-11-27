@@ -1,5 +1,7 @@
 import { unwrap, wrap } from "./aead";
 import { fingerprint, generateKeyPair } from "./asymmetric";
+import { bytesEqual } from "./encoding";
+import { publicKeyFromPrivate } from "./pins";
 import { fromB64u, randomBytes, toB64u, utf8 } from "./encoding";
 import { DEFAULT_KDF, deriveAccountSecrets, deriveMasterKey, deriveRecoveryAuthKey, hkdf, type KdfParams } from "./kdf";
 
@@ -13,6 +15,14 @@ export interface UnlockedAccount {
   accountKey: Uint8Array;
   privateKey: Uint8Array;
   publicKey: Uint8Array;
+  /** The server handed back a different public key than this private key's own (a substituted key; shown to the user). */
+  serverKeyDiffers?: boolean;
+}
+
+/** Your own key pair after unlock: the public half is worked out from the private one, never taken from the server. */
+async function ownKeys(accountKey: Uint8Array, privateKey: Uint8Array, served: string): Promise<UnlockedAccount> {
+  const publicKey = await publicKeyFromPrivate(privateKey);
+  return { accountKey, privateKey, publicKey, ...(bytesEqual(publicKey, fromB64u(served)) ? {} : { serverKeyDiffers: true }) };
 }
 
 /** What the server stores for a user (all opaque to it). Matches @pm/validation keyMaterialSchema. */
@@ -102,7 +112,7 @@ export async function unlockAccount(secret: string, keys: LoginKeys): Promise<Un
   const { kek } = await deriveAccountSecrets(await deriveMasterKey(secret, fromB64u(salt), params));
   const accountKey = await unwrap(kek, keys.wrappedAccountKey, CTX_AK);
   const privateKey = await unwrap(accountKey, keys.wrappedPrivateKey, CTX_PRIV);
-  return { accountKey, privateKey, publicKey: fromB64u(keys.publicKey) };
+  return ownKeys(accountKey, privateKey, keys.publicKey);
 }
 
 /** Sent to the server to authorize a recovery; derived one-way from the Recovery Key. */
@@ -170,6 +180,13 @@ async function passkeyWrappingKey(prfOutput: Uint8Array): Promise<Uint8Array> {
 /** Random PRF input stored (not secret) next to the credential so any device can ask the authenticator for the same output. */
 export const newPasskeySalt = (): string => toB64u(randomBytes(32));
 
+/**
+ * The one PRF input for passkeys that sign in. Sign-in asks before anyone is known (no email, empty allowCredentials),
+ * so the input cannot be per credential; a fixed one is safe because the PRF itself is keyed per credential.
+ * base64url(SHA-256("pm/passkey-signin/v2")); the API repeats this literal in passkeys.ts.
+ */
+export const PASSKEY_SIGNIN_SALT = "NeYbIMYqOd_lWK7JpUQsJCDX7PKIl8S81iEjU0a-Bjo";
+
 export async function wrapAccountKeyForPasskey(prfOutput: Uint8Array, accountKey: Uint8Array, credentialId: string): Promise<string> {
   return wrap(await passkeyWrappingKey(prfOutput), accountKey, "prf", ctxPasskey(credentialId));
 }
@@ -181,5 +198,5 @@ export async function unwrapAccountKeyFromPasskey(prfOutput: Uint8Array, envelop
 /** Finishes an unlock when the Account Key was obtained without the master password (passkey sign-in). */
 export async function unlockWithAccountKey(accountKey: Uint8Array, keys: Pick<LoginKeys, "wrappedPrivateKey" | "publicKey">): Promise<UnlockedAccount> {
   const privateKey = await unwrap(accountKey, keys.wrappedPrivateKey, CTX_PRIV);
-  return { accountKey, privateKey, publicKey: fromB64u(keys.publicKey) };
+  return ownKeys(accountKey, privateKey, keys.publicKey);
 }

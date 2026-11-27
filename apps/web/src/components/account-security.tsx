@@ -1,6 +1,6 @@
 "use client";
 
-import { fromB64u, newAccountPassword, newPasskeySalt, rewrapForNewPassphrase, sealAccountKeyToEscrow, unlockAccount, wrapAccountKeyForPasskey, type LoginKeys } from "@pm/crypto";
+import { fingerprint, fromB64u, newAccountPassword, PASSKEY_SIGNIN_SALT, rewrapForNewPassphrase, sealAccountKeyToEscrow, unlockAccount, wrapAccountKeyForPasskey, type LoginKeys } from "@pm/crypto";
 import { passwordProblem } from "@pm/validation";
 import { startRegistration } from "@simplewebauthn/browser";
 import { clsx } from "clsx";
@@ -248,7 +248,7 @@ function RegisterPasskeyDialog({ onClose, onDone }: { onClose: () => void; onDon
         if ((await run(() => api("POST", "/auth/passkeys/register/verify", { name, response }))) === CANCELLED) return setBusy(false);
         return onDone(`Registered "${name}". It is asked for when you sign in.`);
       }
-      const salt = newPasskeySalt();
+      const salt = PASSKEY_SIGNIN_SALT; // the one sign-in input: sign-in asks before anyone is known
       const { response, prf } = await createWithPrf(optionsJSON, fromB64u(salt));
       const body: Record<string, unknown> = { name, response };
       if (prf) body.prf = { salt, envelope: await wrapAccountKeyForPasskey(prf, account!.accountKey, response.id) };
@@ -737,12 +737,21 @@ export function RecoveryRows({ onChanged }: { onChanged?: () => void }) {
 
   async function join() {
     if (!escrow?.publicKey || !account) return;
+    setError(null);
+    // worked out here from the key we would seal to, so a swapped key cannot hide behind the server's label
+    let fp: string | null = null;
+    try {
+      fp = await fingerprint(fromB64u(escrow.publicKey));
+    } catch {
+      // a key that does not decode is refused below
+    }
+    if (!fp || fp !== escrow.fingerprint) return setError("Your organization's Escrow Key does not match its fingerprint, so you cannot join. Tell your administrator.");
     const ok = await confirm({
       title: "Join recovery escrow?",
       message: (
         <>
           An owner holding the organization&apos;s Escrow Key can then issue you a new Recovery Key if you lose yours. They could also use it to take over your account; every use is audited and you are told. Check
-          this fingerprint with your administrator first: <code className="font-mono font-semibold">{escrow.fingerprint}</code>
+          this fingerprint with your administrator first: <code className="font-mono font-semibold">{fp}</code>
         </>
       ),
       confirmLabel: "Join escrow",

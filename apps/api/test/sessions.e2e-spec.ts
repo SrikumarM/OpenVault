@@ -4,7 +4,7 @@ import { hash } from "@node-rs/argon2";
 import request from "supertest";
 import { PrismaService } from "../src/common/prisma.service";
 import { SettingsService } from "../src/settings/settings.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 
 interface Login {
   cookie: string[];
@@ -36,7 +36,7 @@ describe("sessions, idle timeout and the auto-lock policy", () => {
   });
   beforeEach(async () => {
     await resetState(app);
-    await http().post("/api/v1/setup").set("Origin", ORIGIN).send(owner).expect(201);
+    await http().post("/api/v1/setup").set("Origin", ORIGIN).set(SETUP).send(owner).expect(201);
   });
 
   it("lists your own sessions with the device they came from, and marks the current one", async () => {

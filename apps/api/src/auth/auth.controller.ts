@@ -24,9 +24,7 @@ import {
   loginRequestSchema,
   mfaEnrollSchema,
   passkeyOptionsSchema,
-  passkeySignInOptionsSchema,
   passkeySignInSchema,
-  type PasskeySignInOptionsRequest,
   type PasskeySignInRequest,
   type PasskeyOptionsRequest,
   preloginRequestSchema,
@@ -60,7 +58,7 @@ import { AuthedRequest, SessionGuard } from "./guards";
 import { AccessService, STEP_UP_WINDOW_SECONDS } from "../access/access.service";
 import { unb64, vaultKdfColumns } from "./key-material";
 import { checkSecondFactor } from "./mfa.controller";
-import { FirstSignInService, live } from "./first-sign-in";
+import { FirstSignInService, live, notTrusted } from "./first-sign-in";
 import { MfaEnrollmentService } from "./mfa-enrollment";
 import { PasskeyService } from "./passkeys";
 import { SESSION_COOKIE, SESSION_TTL_MS, SessionService } from "./session.service";
@@ -93,7 +91,8 @@ export class AuthController implements OnModuleInit {
   ) {}
 
   async onModuleInit(): Promise<void> {
-    this.dummyHash = await hash(Buffer.alloc(32, 7).toString("base64url"));
+    // A random secret, so no key is known to match it; the verify sites also refuse it outright.
+    this.dummyHash = await hash(randomBytes(32).toString("base64url"));
   }
 
   /** Returns KDF settings. Unknown emails get a stable fake salt so enumeration is not possible. */
@@ -125,7 +124,7 @@ export class AuthController implements OnModuleInit {
     await this.limits.checkAccount(account);
     const user = await this.prisma.user.findUnique({ where: { email: body.email } });
     const candidate = user?.status === "ACTIVE" && user.authHash ? user.authHash : this.dummyHash;
-    const ok = await verify(candidate, body.authKey);
+    const ok = (await verify(candidate, body.authKey)) && candidate !== this.dummyHash;
     if (!user || !ok || user.status !== "ACTIVE") {
       await this.limits.failed(account, user?.id ?? null, req.ip);
       throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid email or credentials" });
@@ -151,10 +150,12 @@ export class AuthController implements OnModuleInit {
     // Suspended accounts are checked too, so they can be told why only once the password is right. An account that has
     // not signed in yet is checked against its temporary password.
     const candidate = live(temp) ? temp.authHash : (user?.status === "ACTIVE" || user?.status === "SUSPENDED") && user.authHash ? user.authHash : this.dummyHash;
-    const ok = await verify(candidate, body.authKey);
+    const ok = (await verify(candidate, body.authKey)) && candidate !== this.dummyHash;
     if (ok && user) await this.limits.succeeded(account);
 
     if (user && ok && live(temp)) {
+      // Refused early here too, so nobody sets up keys only to be turned away at /auth/first-sign-in (the binding check).
+      if (!(await this.access.mayHandOver(temp.createdBy, user.id))) throw notTrusted();
       // Right temporary password: no session yet. The person's browser creates their keys first (POST /auth/first-sign-in).
       await this.audit.append({ actorId: user.id, action: "auth.login", outcome: "denied", ip: req.ip, detail: { reason: "first_sign_in" } });
       throw new ForbiddenException({
@@ -295,14 +296,14 @@ export class AuthController implements OnModuleInit {
   }
 
   /**
-   * Passkey-only sign-in, step 1: no password. Returns a challenge and the PRF inputs for the user's sign-in passkeys.
-   * Unknown emails get a same-shaped answer.
+   * Passkey-only sign-in, step 1: no password, no email. Returns a challenge and the one PRF input for sign-in passkeys,
+   * the same for everyone. The body is ignored (older clients still send `{ email }`).
    */
   @Post("passkeys/login/options")
   @HttpCode(200)
-  async passkeySignInOptions(@Body(new ZodPipe(passkeySignInOptionsSchema)) body: PasskeySignInOptionsRequest, @Req() req: Request) {
+  async passkeySignInOptions(@Req() req: Request) {
     await this.limits.checkAddress(req.ip);
-    return this.passkeys.signInOptions(body.email);
+    return this.passkeys.signInOptions();
   }
 
   /**
@@ -330,7 +331,7 @@ export class AuthController implements OnModuleInit {
       throw new UnauthorizedException({ code: "MFA_REQUIRED", message: "Enter your verification code", details: { methods: ["totp"], ticket } });
     }
     const session = await this.startSession(found.user, req, res, { method: "passkey" });
-    return { ...session, passkey: { credentialId: found.credential.credentialId, envelope: b64(found.credential.prfEnvelope) } };
+    return { ...session, passkey: { credentialId: found.credential.credentialId, envelope: b64(found.credential.prfEnvelope), salt: b64(found.credential.prfSalt) } };
   }
 
   /** Passkey sign-in, step 3 for someone with an authenticator app: the ticket from the passkey step and a code. */
@@ -353,7 +354,7 @@ export class AuthController implements OnModuleInit {
     if ((await this.redis.client.del(passkeyTicketKey(body.ticket))) !== 1) throw new UnauthorizedException({ code: "TICKET_EXPIRED", message: "That took too long. Sign in with your passkey again." });
     const credential = await this.prisma.webAuthnCredential.findFirstOrThrow({ where: { userId, credentialId } });
     const session = await this.startSession(user, req, res, { method: "passkey" });
-    return { ...session, passkey: { credentialId, envelope: b64(credential.prfEnvelope) }, ...(await this.trustOffer(true, session.csrfToken)) };
+    return { ...session, passkey: { credentialId, envelope: b64(credential.prfEnvelope), salt: b64(credential.prfSalt) }, ...(await this.trustOffer(true, session.csrfToken)) };
   }
 
   /**
@@ -476,8 +477,10 @@ export class AuthController implements OnModuleInit {
     if (!(await this.redis.allow(`recover:ip:${req.ip}`, 20, 60))) throw tooMany();
     const user = await this.prisma.user.findUnique({ where: { email: body.email } });
     if (user?.recoveryEnvelope && user.status === "ACTIVE") return { recoveryEnvelope: b64(user.recoveryEnvelope)! };
-    const fake = createHmac("sha256", this.config.AUDIT_HMAC_KEY).update(`recover:${body.email}`).digest();
-    return { recoveryEnvelope: Buffer.concat([fake, fake, fake, fake.subarray(0, 8)]).toString("base64url") };
+    // Same encoding as @pm/crypto wrap(): JSON payload, 12-byte nonce, 48-byte ct (32-byte key + 16-byte tag).
+    const fake = createHmac("sha512", this.config.AUDIT_HMAC_KEY).update(`recover:${body.email}`).digest();
+    const payload = { v: 1, alg: "A256GCM", kid: "recovery", nonce: fake.subarray(0, 12).toString("base64url"), ct: fake.subarray(12, 60).toString("base64url") };
+    return { recoveryEnvelope: Buffer.from(JSON.stringify(payload)).toString("base64url") };
   }
 
   /**
@@ -493,7 +496,8 @@ export class AuthController implements OnModuleInit {
     }
     const user = await this.prisma.user.findUnique({ where: { email: body.email } });
     const candidate = user?.status === "ACTIVE" && user.recoveryAuthHash ? user.recoveryAuthHash : this.dummyHash;
-    const ok = await verify(candidate, body.recoveryAuthKey);
+    // An account that is not active, or has no Recovery Key, lands on the dummy hash: never a match.
+    const ok = (await verify(candidate, body.recoveryAuthKey)) && candidate !== this.dummyHash;
     if (!user || !ok) {
       await this.audit.append({ actorId: user?.id ?? null, action: "auth.recover", outcome: "failure", ip: req.ip });
       throw new UnauthorizedException({ code: "INVALID_CREDENTIALS", message: "Invalid recovery details" });

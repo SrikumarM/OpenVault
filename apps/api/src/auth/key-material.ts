@@ -6,11 +6,18 @@ import { Prisma } from "@prisma/client";
 
 export const unb64 = (s: string): Buffer => Buffer.from(s, "base64url");
 
+/** What a browser shows as a key fingerprint: base64url(SHA-256(public key)). Compare with this, never a stored label. */
+export const fingerprintOfKey = (publicKey: Uint8Array): string => createHash("sha256").update(publicKey).digest("base64url");
+
 /**
  * Column values for a user's key material. The server keeps only slow hashes of the two
  * client-derived proof keys; everything else is an opaque blob it cannot open.
  */
 export async function keyColumns(body: KeyMaterial) {
+  // A label that does not match the key would let a swapped key hide behind a familiar fingerprint.
+  if (fingerprintOfKey(unb64(body.publicKey)) !== body.publicKeyFingerprint) {
+    throw new BadRequestException({ code: "VALIDATION_FAILED", message: "publicKeyFingerprint does not match publicKey" });
+  }
   return {
     kdfSalt: unb64(body.kdfSalt),
     kdfParams: body.kdfParams,

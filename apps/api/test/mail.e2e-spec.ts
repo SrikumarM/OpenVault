@@ -4,7 +4,7 @@ import request from "supertest";
 import { loadConfig } from "../src/common/config";
 import { PrismaService } from "../src/common/prisma.service";
 import { MailService, type Transport } from "../src/mail/mail.service";
-import { ORIGIN, createApp, keyMaterial, resetState } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, SETUP } from "./helpers";
 
 interface Sent {
   from: string;
@@ -26,7 +26,7 @@ describe("optional SMTP email", () => {
   };
 
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const as = (c: { cookie: string[]; csrf: string }) => ({
     get: (p: string) => http().get(`/api/v1${p}`).set("Cookie", c.cookie),
     send: (p: string) => http().post(`/api/v1${p}`).set("Cookie", c.cookie).set("Origin", ORIGIN).set("x-csrf-token", c.csrf),

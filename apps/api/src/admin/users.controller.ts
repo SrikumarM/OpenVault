@@ -11,12 +11,14 @@ import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { MailService } from "../mail/mail.service";
 import { notify } from "../notifications/notifications";
-import { invitedRoles } from "../registration/registration.controller";
+import { invitedRoles, shownTo } from "../registration/registration.controller";
 import { memberRows, onlineSince } from "./member-rows";
 import { SettingsService } from "../settings/settings.service";
 import { SignInLimits } from "../auth/sign-in-limits";
 
 const notFound = () => new NotFoundException({ code: "NOT_FOUND", message: "Not found" });
+const cannotHandOver = () =>
+  new ForbiddenException({ code: "ESCALATION", message: "This person has access you cannot give, so only an administrator who can give it may set their sign-in details" });
 
 /**
  * People in the organization, for administrators. What is possible here is what the server can do without reading
@@ -121,6 +123,8 @@ export class UsersController {
     if (m.user.status !== "PENDING_ACTIVATION") {
       throw new ConflictException({ code: "NOT_PENDING", message: "They have signed in already. Only they can change their password now." });
     }
+    // You know this password, so it may open only an account whose access you could give (first sign-in checks it again).
+    if (!(await this.access.mayHandOver(me, m.userId))) throw cannotHandOver();
     const expiresAt = new Date(Date.now() + TEMPORARY_PASSWORD_TTL_MS);
     const data = { kdfSalt: Buffer.from(body.kdfSalt, "base64url"), kdfParams: body.kdfParams, authHash: await hash(body.authKey), mustChange: body.mustChange, createdBy: me, expiresAt };
     await this.prisma.$transaction(async (tx) => {
@@ -260,6 +264,8 @@ export class UsersController {
   async renewActivation(@Param("userId") userId: string, @Req() req: AuthedRequest) {
     const { m, me } = await this.target(req, "member.invite", userId);
     if (m.user.status !== "PENDING_ACTIVATION") throw new ConflictException({ code: "ALREADY_ACTIVE", message: "This person has already set their password" });
+    // Without email the link is shown to you; with it you never see it, so nothing to check (a failed send is checked at registration).
+    if (!this.mail.enabled && !(await this.access.mayHandOver(me, m.userId))) throw cannotHandOver();
     const { token, tokenHash } = newToken();
     const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
     await this.prisma.$transaction(async (tx) => {
@@ -270,6 +276,7 @@ export class UsersController {
       await this.audit.append({ actorId: me, action: "member.activation_renew", resource: `user:${m.userId}`, outcome: "success", ip: req.ip }, tx);
     });
     if (await this.mail.sendInvitation(m.user.email, token, "activation", expiresAt)) return { emailed: true, expiresAt: expiresAt.toISOString() };
+    await shownTo(this.prisma, tokenHash, null, me);
     return { emailed: false, activationToken: token, expiresAt: expiresAt.toISOString() };
   }
 
@@ -284,13 +291,17 @@ export class UsersController {
     if (!old) throw notFound();
     const { token, tokenHash } = newToken();
     const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
+    // The roles chosen with it stay, still tied to whoever chose them; who saw the old link does not carry over.
+    const { roleIds, givenBy } = invitedRoles(old.payload);
+    const payload = roleIds.length ? { roleIds, givenBy: givenBy ?? old.createdBy } : null;
     await this.prisma.$transaction(async (tx) => {
       await tx.invitation.delete({ where: { id } });
-      // The roles chosen with it stay, still tied to whoever chose them.
-      await tx.invitation.create({ data: { kind: "ORG_INVITE", email: old.email, tokenHash, createdBy: me, expiresAt, payload: old.payload ?? Prisma.DbNull } });
+      await tx.invitation.create({ data: { kind: "ORG_INVITE", email: old.email, tokenHash, createdBy: me, expiresAt, payload: payload ?? Prisma.DbNull } });
       await this.audit.append({ actorId: me, action: "member.invite_renew", resource: old.email, outcome: "success", ip: req.ip }, tx);
     });
     if (await this.mail.sendInvitation(old.email, token, "invite", expiresAt)) return { emailed: true, expiresAt: expiresAt.toISOString() };
+    // Shown to you, so it gives only the roles you could give too.
+    await shownTo(this.prisma, tokenHash, payload, me);
     return { emailed: false, inviteToken: token, expiresAt: expiresAt.toISOString() };
   }
 

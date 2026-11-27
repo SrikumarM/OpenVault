@@ -180,6 +180,7 @@ test("first-run setup creates the owner and shows the Recovery Key once", async 
   await field(page, "Organization name").fill("Acme");
   await field(page, "Email").fill(OWNER.email);
   await chooseSecrets(page, OWNER);
+  await field(page, "Setup token").fill(process.env.SETUP_TOKEN!);
   await page.getByRole("button", { name: "Create account" }).click();
 
   await expect(page.getByText("Save your Recovery Key")).toBeVisible();
@@ -203,6 +204,7 @@ test("first-run setup creates the owner and shows the Recovery Key once", async 
   await field(page, "Organization name").fill("Evil");
   await field(page, "Email").fill("evil@example.com");
   await chooseSecrets(page, { password: "another long password 1" });
+  await field(page, "Setup token").fill(process.env.SETUP_TOKEN!);
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
 });

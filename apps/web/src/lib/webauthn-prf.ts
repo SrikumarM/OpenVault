@@ -32,7 +32,8 @@ function prfOutput(cred: PublicKeyCredential): { output: Uint8Array | null; enab
   return { output: first ? bytesOf(first) : null, enabled: !!prf?.enabled || !!first };
 }
 
-async function evaluate(credentialId: string, salt: Uint8Array): Promise<Uint8Array | null> {
+/** Asks one credential for its PRF output with the given input (a second prompt). */
+export async function evaluate(credentialId: string, salt: Uint8Array): Promise<Uint8Array | null> {
   const cred = (await navigator.credentials.get({
     publicKey: {
       challenge: crypto.getRandomValues(new Uint8Array(32)),
@@ -70,9 +71,11 @@ export async function createWithPrf(options: Json, salt: Uint8Array): Promise<{ 
   return { response, prf: enabled ? await evaluate(cred.id, salt).catch(() => null) : null };
 }
 
-/** Answers a sign-in challenge and returns the PRF output for the credential that was used. */
-export async function getWithPrf(options: Json, salts: Record<string, string>): Promise<{ response: Json; prf: Uint8Array | null }> {
-  const evalByCredential = Object.fromEntries(Object.entries(salts).map(([id, salt]) => [id, { first: buf(salt) }]));
+/**
+ * Answers a sign-in challenge and returns the PRF output, for `salt`, of the credential the authenticator picked. The
+ * options name no credential (discoverable sign-in), so the input is one `eval` for all (evalByCredential needs a list).
+ */
+export async function getWithPrf(options: Json, salt: string): Promise<{ response: Json; prf: Uint8Array | null }> {
   const cred = (await navigator.credentials.get({
     publicKey: {
       challenge: buf(options.challenge),
@@ -80,7 +83,7 @@ export async function getWithPrf(options: Json, salts: Record<string, string>): 
       timeout: options.timeout,
       userVerification: "required",
       allowCredentials: (options.allowCredentials ?? []).map((c: Json) => ({ type: "public-key", id: buf(c.id), transports: c.transports })),
-      extensions: { prf: { evalByCredential } } as Json,
+      extensions: { prf: { eval: { first: buf(salt) } } } as Json,
     },
   })) as PublicKeyCredential | null;
   if (!cred) throw new Error("cancelled");

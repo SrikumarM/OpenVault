@@ -40,8 +40,7 @@ export default function Setup() {
     try {
       const created = await createAccount(pw.password);
       const orgNameCt = await sealOrgName(created.unlocked.accountKey, get("org"));
-      const token = get("token");
-      await api("POST", "/setup", { email, orgNameCt, ...created.material }, token ? { "x-setup-token": token } : {});
+      await api("POST", "/setup", { email, orgNameCt, ...created.material }, { "x-setup-token": get("token").trim() });
       setAccount({ email, password: pw.password, recoveryKey: created.recoveryKey });
       try {
         await login(email, pw.password);
@@ -88,7 +87,7 @@ export default function Setup() {
             <Field name="org" label="Organization name" required maxLength={100} />
             <Field name="email" type="email" label="Email" required autoComplete="username" />
             <PasswordFields />
-            <Field name="token" label="Setup token" autoComplete="off" hint="From SETUP_TOKEN in the server's configuration." />
+            <Field name="token" label="Setup token" required autoComplete="off" hint="Printed in the API server's console when it starts, or SETUP_TOKEN from its .env." />
             <ErrorText error={error} />
             <Button type="submit" className="w-full" disabled={busy} loading={busy}>
               {busy ? "Creating your keys…" : "Create account"}

@@ -1,7 +1,7 @@
 import type { OpenedVault, ShareRuleCondition, ShareRuleDef, ShareRuleRecipient } from "@pm/crypto";
 import { api } from "./api";
 import { folderScopeOf, subtreeIds, toLoginRecord, type ItemRow, type ScopeInfo, type VaultData } from "./items";
-import { addToScope, fingerprintOf, lookupRecipient, removeFromScope, shareFirst, type Recipient } from "./scope-share";
+import { addToScope, fingerprintOf, lookupRecipient, memoLookup, removeFromScope, shareFirst, type KeyCheck, type Recipient, type VerifyKeys } from "./scope-share";
 
 /** At most this many items are shared in one sync (each is its own share, made one after the other). */
 export const MAX_SYNC_ITEMS = 200;
@@ -100,6 +100,16 @@ export async function checkRecipients(def: ShareRuleDef): Promise<{ ok: Map<stri
 }
 
 /**
+ * For key replacements nobody is asked about (a sync, deleting a rule): a key not already matching a pin passes only
+ * if it is the one this rule recorded for that person. The rule is encrypted under your Account Key, so the server
+ * cannot plant a fingerprint in it.
+ */
+export const ruleVerifier =
+  (def: Pick<ShareRuleDef, "recipients"> | null): VerifyKeys =>
+  async (list) =>
+    list.every((u) => def?.recipients.some((r) => r.userId === u.userId && r.fingerprint === u.fingerprint) ?? false);
+
+/**
  * Shares what the plan says, one item at a time, then tells the server what the rule now shares (also when it stopped
  * part way, so a later sync carries on). Returns what was done.
  */
@@ -109,7 +119,7 @@ export async function executeSync(
   data: VaultData,
   plan: SyncPlan,
   people: Map<string, Recipient>,
-  options: { removeStale: boolean; ruleRecipients: string[]; onProgress?: (done: number, total: number) => void },
+  options: { removeStale: boolean; ruleRecipients: string[]; check: KeyCheck; onProgress?: (done: number, total: number) => void },
 ): Promise<{ shared: number; removed: number; failed: { title: string; reason: string }[] }> {
   const added: string[] = [];
   const removed: string[] = [];
@@ -134,10 +144,11 @@ export async function executeSync(
     }
     // Only the rule's people lose these; anyone an item was shared with by hand keeps it.
     const ruleIds = new Set(options.ruleRecipients);
+    const lookup = memoLookup();
     for (const s of drop) {
       try {
         const leaving = (s.scope?.members ?? []).map((m) => m.userId).filter((id) => ruleIds.has(id));
-        if (s.scope && leaving.length) await removeFromScope(vault, data, s.scope, leaving);
+        if (s.scope && leaving.length) await removeFromScope(vault, data, s.scope, leaving, options.check, lookup);
         removed.push(s.itemId);
       } catch (e) {
         failed.push({ title: s.title, reason: e instanceof Error ? e.message : "did not work" });

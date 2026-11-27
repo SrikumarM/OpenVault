@@ -15,7 +15,7 @@ import {
   type CreatedAccount,
 } from "@pm/crypto";
 import request from "supertest";
-import { ORIGIN, createApp, resetState } from "./helpers";
+import { ORIGIN, createApp, resetState, SETUP } from "./helpers";
 
 interface S {
   cookie: string[];
@@ -28,7 +28,7 @@ interface S {
 describe("organization recovery escrow", () => {
   let app: INestApplication;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
   const as = (s: S) => ({
     get: (p: string) => http().get(`/api/v1${p}`).set("Cookie", s.cookie),
     send: (m: "post" | "delete", p: string) => http()[m](`/api/v1${p}`).set("Cookie", s.cookie).set("Origin", ORIGIN).set("x-csrf-token", s.csrf),

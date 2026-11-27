@@ -15,7 +15,7 @@ import { restore, verify } from "../src/backups/pg";
 import { APP_CONFIG, type AppConfig } from "../src/common/config";
 import { PrismaService } from "../src/common/prisma.service";
 import { RedisService } from "../src/common/redis.service";
-import { ORIGIN, createApp, keyMaterial, resetState, rnd } from "./helpers";
+import { ORIGIN, createApp, keyMaterial, resetState, rnd, SETUP } from "./helpers";
 
 interface Session {
   userId: string;
@@ -63,7 +63,7 @@ describe("database backups", () => {
   let owner: Session;
   let ownerKm: ReturnType<typeof keyMaterial>;
   const http = () => request(app.getHttpServer());
-  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN);
+  const post = (p: string) => http().post(`/api/v1${p}`).set("Origin", ORIGIN).set(SETUP);
 
   async function login(email: string, authKey: string): Promise<Session> {
     const res = await post("/auth/login").send({ email, authKey }).expect(200);
@@ -411,7 +411,7 @@ describe("database backups", () => {
     await resetState(app);
     await app.get(BackupService).ensureKeyCheck();
     const { uploadId } = (await post("/setup/restore/uploads").expect(201)).body;
-    const put = (offset: number, part: Buffer) => http().put(`/api/v1/setup/restore/uploads/${uploadId}?offset=${offset}`).set("Origin", ORIGIN).set("Content-Type", "application/octet-stream").send(part);
+    const put = (offset: number, part: Buffer) => http().put(`/api/v1/setup/restore/uploads/${uploadId}?offset=${offset}`).set("Origin", ORIGIN).set(SETUP).set("Content-Type", "application/octet-stream").send(part);
     // more pieces than the setup rate limit allows requests: pieces have their own counter
     const piece = Math.ceil(file.length / 12);
     for (let offset = 0; offset < file.length; offset += piece) {
