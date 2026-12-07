@@ -6,7 +6,21 @@ const schema = z
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
     DATABASE_URL: z.string().url(),
     REDIS_URL: z.string().url(),
-    WEB_ORIGIN: z.string().url(),
+    /** Where people open the app: scheme, host and port only. A sub-path goes in BASE_PATH. */
+    WEB_ORIGIN: z
+      .string()
+      .url()
+      .refine((u) => new URL(u).pathname === "/" && !new URL(u).search, "scheme, host and port only: put a sub-path in BASE_PATH"),
+    /**
+     * The sub-path the app is served under, e.g. /keepass for https://example.com/keepass. Empty (the default) serves it
+     * at the root. Must match the web build's BASE_PATH. Written with or without slashes; stored as "" or "/keepass".
+     */
+    BASE_PATH: z
+      .string()
+      .default("")
+      .transform((p) => p.trim().replace(/^\/+|\/+$/g, ""))
+      .refine((p) => /^([A-Za-z0-9._~-]+(\/[A-Za-z0-9._~-]+)*)?$/.test(p), "letters, digits, . _ ~ - and / only")
+      .transform((p) => (p ? `/${p}` : "")),
     AUDIT_HMAC_KEY: z.string().min(32),
     /** One-time secret that proves the person running first-run setup controls the server. */
     SETUP_TOKEN: z.string().min(16).optional(),
@@ -38,7 +52,7 @@ const schema = z
     /** Emergency switch: ignore the organization's allowed-address list (Settings → Security), e.g. after a lock-out. */
     IP_ALLOWLIST_DISABLED: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
     /**
-     * Proxies in front of the web container that write X-Forwarded-For (Caddy, nginx). The web container adds no entry
+     * Proxies in front of the web container that write X-Forwarded-For (an HTTPS proxy). The web container adds no entry
      * of its own, so it does not count. Unset trusts no header: every client is seen as the web container.
      */
     TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).optional(),
@@ -61,6 +75,9 @@ const schema = z
   });
 
 export type AppConfig = z.infer<typeof schema>;
+
+/** The app's address as people open it, without a trailing slash: WEB_ORIGIN plus BASE_PATH. */
+export const appUrl = (c: Pick<AppConfig, "WEB_ORIGIN" | "BASE_PATH">): string => new URL(c.WEB_ORIGIN).origin + c.BASE_PATH;
 
 export const APP_CONFIG = Symbol("APP_CONFIG");
 

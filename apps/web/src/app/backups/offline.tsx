@@ -6,6 +6,7 @@ import { SectionPanel } from "@/components/section-list";
 import { Badge, Button, ErrorText, Notice } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { CANCELLED, useStepUp } from "@/lib/step-up";
+import { withBase } from "@/lib/base-path";
 import type { Key } from "./types";
 
 /** What the API answers for an offline backup (apps/api/src/backups/backup.service.ts). */
@@ -38,7 +39,7 @@ export function OfflineBackup({ keys }: { keys: Key[] }) {
 
   async function download(o: Offline) {
     if (!(await ensure({ title: "Download the backup", message: "This file holds the whole database. Enter your account password to download it." }))) return;
-    Object.assign(document.createElement("a"), { href: `/api/v1/backups/offline/${o.id}/download`, download: o.fileName }).click();
+    Object.assign(document.createElement("a"), { href: withBase(`/api/v1/backups/offline/${o.id}/download`), download: o.fileName }).click();
   }
 
   // Look every few seconds while it is being made, and download it as soon as it is ready.

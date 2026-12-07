@@ -35,7 +35,7 @@ import type { Request, Response } from "express";
 import { AccessService } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
 import { AuthedRequest, SessionGuard } from "../auth/guards";
-import { APP_CONFIG, type AppConfig } from "../common/config";
+import { APP_CONFIG, appUrl, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { RedisService } from "../common/redis.service";
@@ -197,7 +197,7 @@ export class BackupsController {
     await this.read(req);
     const rows = await this.prisma.backupDestination.findMany({ orderBy: { name: "asc" }, include: { _count: { select: { jobs: true } } } });
     // the redirect URI the server sends to Google and Microsoft: the app registration must list exactly this one
-    return { destinations: rows.map(destinationView), callbackUrl: redirectUri(this.config.WEB_ORIGIN) };
+    return { destinations: rows.map(destinationView), callbackUrl: redirectUri(appUrl(this.config)) };
   }
 
   /**
@@ -287,7 +287,7 @@ export class BackupsController {
     const state = randomBytes(32).toString("base64url");
     const verifier = randomBytes(32).toString("base64url");
     await this.redis.client.set(oauthStateKey(state), JSON.stringify({ destinationId: id, userId: req.session.userId, verifier }), "EX", OAUTH_STATE_SECONDS);
-    return { url: authorizeUrl(provider(d.kind, (d.config as OneDriveConfig).tenant), clientId, redirectUri(this.config.WEB_ORIGIN), state, verifier) };
+    return { url: authorizeUrl(provider(d.kind, (d.config as OneDriveConfig).tenant), clientId, redirectUri(appUrl(this.config)), state, verifier) };
   }
 
   @Post("destinations/:id/test")
@@ -697,7 +697,7 @@ export class BackupOAuthController {
 
   @Get("callback")
   async callback(@Query() q: Record<string, unknown>, @Req() req: Request, @Res() res: Response): Promise<void> {
-    const back = (params: Record<string, string>) => res.redirect(302, `${this.config.WEB_ORIGIN.replace(/\/+$/, "")}/backups?${new URLSearchParams({ section: "destinations", ...params })}`);
+    const back = (params: Record<string, string>) => res.redirect(302, `${appUrl(this.config)}/backups?${new URLSearchParams({ section: "destinations", ...params })}`);
     try {
       await this.finishConnect(q, req, back);
     } catch (e) {
@@ -719,7 +719,7 @@ export class BackupOAuthController {
     } else {
       try {
         const secrets = this.backups.openSecrets<OAuthSecrets>(d);
-        const tokens = await exchange(p, secrets, q.code, redirectUri(this.config.WEB_ORIGIN), state.verifier);
+        const tokens = await exchange(p, secrets, q.code, redirectUri(appUrl(this.config)), state.verifier);
         // the destination's credentials changed during the sign-in (an edit, or a run renewing its token): this sign-in was not kept
         if (!(await this.backups.saveRefreshToken(d, secrets, tokens.refresh_token))) throw new Error("The destination changed during the sign-in. Use Connect again.");
         error = await this.backups.check(await this.prisma.backupDestination.findUniqueOrThrow({ where: { id: d.id } }));

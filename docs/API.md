@@ -82,7 +82,7 @@ Detailed per-endpoint entries are added in the phase that implements them. Only 
 
 ## Implemented behaviour
 
-- **State-changing requests** (POST/PUT/PATCH/DELETE) must carry `Origin` equal to `WEB_ORIGIN`, otherwise `403 ORIGIN_INVALID`.
+- **State-changing requests** (POST/PUT/PATCH/DELETE) must carry `Origin` equal to `WEB_ORIGIN`, otherwise `403 ORIGIN_INVALID`. `WEB_ORIGIN` is scheme, host and port only; a sub-path goes in `BASE_PATH` ([DEPLOYMENT.md](DEPLOYMENT.md#serving-under-a-sub-path)), which the API puts in email links, the cloud backup redirect URI and the cookie paths. API routes stay under `/api/v1`: the web UI forwards `BASE_PATH/api` there.
 - **Authenticated state-changing requests** also need the `x-csrf-token` returned by login, otherwise `403 CSRF_INVALID`.
 - **Login** is rate limited per IP (30/min) and per account (8 per 5 min), returning `429 RATE_LIMITED`. Unknown account and wrong credentials give the same `401 INVALID_CREDENTIALS`.
 - **Prelogin** returns a stable fake salt for unknown emails so account existence is not revealed.

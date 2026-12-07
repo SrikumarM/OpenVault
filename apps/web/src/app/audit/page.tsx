@@ -12,6 +12,7 @@ import { useSession } from "@/lib/session";
 import { Pagination, PER_PAGE } from "./pagination";
 import { formatDateTime } from "@/lib/format";
 import { TimeZoneTag } from "@/components/time-zone";
+import { withBase } from "@/lib/base-path";
 import { AuditEventDetails, type AuditEventFull } from "./event-details";
 
 type AuditEvent = AuditEventFull;
@@ -169,7 +170,7 @@ export default function Audit() {
   }, [actorDraft, set]);
   const filtered = JSON.stringify(f) !== JSON.stringify(NONE) || !!rawAction;
   if (status !== "unlocked") return null;
-  const exportHref = `/api/v1/audit/export?${query()}`;
+  const exportHref = withBase(`/api/v1/audit/export?${query()}`);
 
   return (
     <AppShell>

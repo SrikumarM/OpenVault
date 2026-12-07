@@ -59,6 +59,7 @@ import {
 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "./api";
+import { withBase } from "./base-path";
 import { useSession } from "./session";
 
 /** The icons everyone can pick, built in (imported one by one, so the rest of the icon set is not shipped). */
@@ -133,7 +134,7 @@ export function parseIconRef(ref: string | null | undefined): IconRef {
   return null;
 }
 
-export const iconSrc = (id: string) => `/api/v1/icons/${id}/image`;
+export const iconSrc = (id: string) => withBase(`/api/v1/icons/${id}/image`);
 
 export interface OrgIcon {
   id: string;

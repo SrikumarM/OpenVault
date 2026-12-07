@@ -1,5 +1,7 @@
 /** Thin fetch wrapper. All calls go to the same origin (/api is proxied), so the session cookie and Origin check just work. */
 
+import { withBase } from "./base-path";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -28,7 +30,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   const h: Record<string, string> = { ...headers };
   if (body !== undefined) h["content-type"] = "application/json";
   if (csrfToken && method !== "GET") h["x-csrf-token"] = csrfToken;
-  const res = await fetch(`/api/v1${path}`, {
+  const res = await fetch(withBase(`/api/v1${path}`), {
     method,
     headers: h,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -51,7 +53,7 @@ export async function apiBytes(method: "GET" | "PUT", path: string, body?: Uint8
   const h: Record<string, string> = {};
   if (body) h["content-type"] = "application/octet-stream";
   if (csrfToken && method !== "GET") h["x-csrf-token"] = csrfToken;
-  const res = await fetch(`/api/v1${path}`, { method, headers: h, body: body as BodyInit | undefined, credentials: "same-origin", cache: "no-store" });
+  const res = await fetch(withBase(`/api/v1${path}`), { method, headers: h, body: body as BodyInit | undefined, credentials: "same-origin", cache: "no-store" });
   if (!res.ok) {
     const json = (await res.json().catch(() => undefined)) as { error?: { code?: string; message?: string } } | undefined;
     throw new ApiError(res.status, json?.error?.code ?? "ERROR", json?.error?.message ?? res.statusText);

@@ -341,7 +341,7 @@ interface S3Form {
   forcePathStyle: boolean;
 }
 
-/** `callbackUrl` is the server's own redirect URI (from WEB_ORIGIN), which the app registration must list. */
+/** `callbackUrl` is the server's own redirect URI (from WEB_ORIGIN and BASE_PATH), which the app registration must list. */
 export function DestinationForm({ destination, callbackUrl, onClose, onSaved }: { destination: Destination | null; callbackUrl: string; onClose: () => void; onSaved: () => void }) {
   const [kind, setKind] = useState<Destination["kind"]>(destination?.kind ?? "S3");
   const s3 = destination?.kind === "S3" ? destination.config : undefined;

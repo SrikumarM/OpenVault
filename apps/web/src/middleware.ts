@@ -12,7 +12,7 @@ export function middleware(request: NextRequest) {
   const loopback = host.match(/^(?:127\.0\.0\.1|\[::1\])(:\d+)?$/);
   if (loopback && request.headers.get("sec-fetch-mode") === "navigate") {
     const proto = request.headers.get("x-forwarded-proto") ?? "http";
-    return NextResponse.redirect(`${proto}://localhost${loopback[1] ?? ""}${request.nextUrl.pathname}${request.nextUrl.search}`, 308);
+    return NextResponse.redirect(`${proto}://localhost${loopback[1] ?? ""}${request.nextUrl.basePath}${request.nextUrl.pathname}${request.nextUrl.search}`, 308);
   }
   const nonce = btoa(crypto.randomUUID());
   const dev = process.env.NODE_ENV !== "production";

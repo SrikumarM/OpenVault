@@ -7,6 +7,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Modal } from "@/components/modal";
 import { Button, ErrorText, Field, Notice } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { withBase } from "@/lib/base-path";
 import { CANCELLED, useStepUp } from "@/lib/step-up";
 
 const msg = (e: unknown) =>
@@ -30,7 +31,7 @@ export function ResetPasswordDialog({ person, onClose }: { person: { userId: str
   useEffect(() => {
     api<{ enabled: boolean }>("GET", "/escrow").then((r) => setEscrowOn(r.enabled), () => setEscrowOn(false));
   }, []);
-  const recoverUrl = typeof window === "undefined" ? "/recover" : `${window.location.origin}/recover`;
+  const recoverUrl = typeof window === "undefined" ? withBase("/recover") : `${window.location.origin}${withBase("/recover")}`;
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();

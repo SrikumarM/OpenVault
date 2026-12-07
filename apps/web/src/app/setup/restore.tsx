@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { Button, ErrorText, Field, Notice, TextArea } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { withBase } from "@/lib/base-path";
 
 const PIECE = 5 * 1024 * 1024;
 const AGE_MAGIC = "age-encryption.org/v1";
@@ -14,7 +15,7 @@ async function upload(file: File, token: string, onProgress: (sent: number) => v
   const headers = { "x-setup-token": token };
   const { uploadId } = await api<{ uploadId: string }>("POST", "/setup/restore/uploads", undefined, headers);
   for (let offset = 0; offset < file.size; offset += PIECE) {
-    const res = await fetch(`/api/v1/setup/restore/uploads/${uploadId}?offset=${offset}`, {
+    const res = await fetch(withBase(`/api/v1/setup/restore/uploads/${uploadId}?offset=${offset}`), {
       method: "PUT",
       headers: { ...headers, "content-type": "application/octet-stream" },
       body: file.slice(offset, offset + PIECE),

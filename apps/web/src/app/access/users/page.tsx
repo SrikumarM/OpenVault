@@ -41,6 +41,7 @@ import { PermissionsSection } from "./permissions";
 import { ResetPasswordDialog } from "./reset-password";
 import { SessionsDialog } from "./sessions-dialog";
 import { formatDate, formatWith } from "@/lib/format";
+import { withBase } from "@/lib/base-path";
 
 type Status = "ACTIVE" | "PENDING_ACTIVATION" | "SUSPENDED";
 interface User {
@@ -135,7 +136,7 @@ function TwoStep({ u }: { u: User }) {
 
 /** A link shown once (activation or invitation), with a copy button. */
 function OneTimeLink({ email, token, kind, roles = [] }: { email: string; token: string; kind: "activation" | "invite"; roles?: string[] }) {
-  const url = `${location.origin}/register?token=${token}`;
+  const url = `${location.origin}${withBase("/register")}?token=${token}`;
   const [copied, setCopied] = useState(false);
   return (
     <div className="space-y-2 rounded-xl bg-brand-soft/60 p-3 ring-1 ring-brand/20">

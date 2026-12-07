@@ -50,7 +50,7 @@ self-hosted server cannot share one Google app, so register your own once:
    set the publishing status to **In production**. Google ends a *Testing* app's sign-in after 7 days, and backups
    then stop.
 3. Under **Credentials → Create credentials → OAuth client ID**, choose **Web application**. Under **Authorized
-   redirect URIs**, add `https://<your server>/api/v1/backups/oauth/callback`. The destination form shows the exact
+   redirect URIs**, add `https://<your server>[BASE_PATH]/api/v1/backups/oauth/callback`. The destination form shows the exact
    address.
 4. In **Destinations → New destination**, choose **Google Drive**. Enter a folder name, the client ID and the client
    secret, then choose **Save and sign in**.
@@ -67,7 +67,7 @@ The app signs in to one Microsoft account and writes only to its own app folder,
 
 1. In the [Microsoft Entra admin center](https://entra.microsoft.com), open **App registrations → New registration**.
    Choose which accounts may sign in: personal accounts, your organization's, or both.
-2. Under **Redirect URI**, choose the **Web** platform and enter `https://<your server>/api/v1/backups/oauth/callback`.
+2. Under **Redirect URI**, choose the **Web** platform and enter `https://<your server>[BASE_PATH]/api/v1/backups/oauth/callback`.
 3. Under **Certificates & secrets**, make a client secret and copy its value. A client secret expires, after at most
    24 months. Make a new one before then and enter it on the destination.
 4. Under **API permissions**, add the Microsoft Graph delegated permissions `Files.ReadWrite.AppFolder` and
@@ -276,7 +276,7 @@ What this does and does not protect against:
 
 ## Rotating secrets
 
-- Database or Redis password: change in `deploy/.env`, restart the db stack, then the app stack.
+- Database or Redis password: change in `deploy/.env`, then `docker compose up -d` (recreates the containers that use it).
 - `SETUP_TOKEN`: only used for first run and restore on a new server, but production requires it to be set, so
   replace it with a new random value instead of deleting it.
 - `AUDIT_HMAC_KEY`: do not rotate. It seals people's two-step secrets and backup destination credentials, and keys

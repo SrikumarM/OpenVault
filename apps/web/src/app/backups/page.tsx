@@ -16,6 +16,7 @@ import { useSession } from "@/lib/session";
 import { CANCELLED, useStepUp } from "@/lib/step-up";
 import { connectDestination, DestinationForm, JobForm, KeyForm, RetentionForm } from "./forms";
 import { OfflineBackup } from "./offline";
+import { withBase } from "@/lib/base-path";
 import { KIND_LABEL, type Destination, type Job, type Key, type Policy, type Run, type RunStatus } from "./types";
 
 type Section = "jobs" | "retention" | "destinations" | "keys" | "history" | "offline";
@@ -164,7 +165,7 @@ export default function Backups() {
   async function download(r: Run) {
     setError(null);
     if (!(await ensure({ title: "Download a backup", message: "Backup files hold the whole database. Enter your account password to download this one." }))) return;
-    const a = Object.assign(document.createElement("a"), { href: `/api/v1/backups/runs/${r.id}/download`, download: r.fileName ?? "backup.dump" });
+    const a = Object.assign(document.createElement("a"), { href: withBase(`/api/v1/backups/runs/${r.id}/download`), download: r.fileName ?? "backup.dump" });
     a.click();
   }
 

@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { createTransport } from "nodemailer";
-import { APP_CONFIG, type AppConfig } from "../common/config";
+import { APP_CONFIG, appUrl, type AppConfig } from "../common/config";
 import { PrismaService } from "../common/prisma.service";
 
 export interface Outgoing {
@@ -109,7 +109,7 @@ export class MailService implements OnModuleInit, OnModuleDestroy {
   }
 
   private link(path: string): string {
-    return `${this.config.WEB_ORIGIN.replace(/\/$/, "")}${path}`;
+    return `${appUrl(this.config)}${path}`;
   }
 
   /** Account invitation or admin-created activation. The link carries the one-time token. */

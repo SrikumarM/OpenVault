@@ -1,0 +1,14 @@
+# Development: PostgreSQL and Redis on this machine's localhost, for an API and web UI run outside Docker (startup.bat).
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis
+# PM_DB_PORT / PM_REDIS_PORT pick other host ports when 5432 or 6379 are taken. The backend network is internal and cannot
+# publish ports, so both also join `dev`.
+services:
+  postgres:
+    ports: ["127.0.0.1:${PM_DB_PORT:-5432}:5432"]
+    networks: [backend, dev]
+  redis:
+    ports: ["127.0.0.1:${PM_REDIS_PORT:-6379}:6379"]
+    networks: [backend, dev]
+
+networks:
+  dev: {}

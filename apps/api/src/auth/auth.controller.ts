@@ -241,7 +241,7 @@ export class AuthController implements OnModuleInit {
   @UseGuards(SessionGuard)
   async forgetTrusted(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response) {
     const removed = await this.trusted.revokeAll(req.session.userId);
-    res.clearCookie(TRUST_COOKIE, { path: "/api" });
+    res.clearCookie(TRUST_COOKIE, { path: `${this.config.BASE_PATH}/api` });
     await this.audit.append({ actorId: req.session.userId, action: "auth.browsers_forgotten", outcome: "success", ip: req.ip, detail: { removed } });
     return { removed };
   }
@@ -277,7 +277,7 @@ export class AuthController implements OnModuleInit {
       httpOnly: true,
       secure: this.config.NODE_ENV === "production",
       sameSite: "lax",
-      path: "/",
+      path: this.config.BASE_PATH || "/",
       maxAge: SESSION_TTL_MS,
     });
     return {
@@ -412,7 +412,7 @@ export class AuthController implements OnModuleInit {
       await tx.trustedBrowser.deleteMany({ where: { userId } }); // trusted browsers ask for the code again (ADR-014)
       await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "success", ip: req.ip }, tx);
     });
-    res.clearCookie(SESSION_COOKIE, { path: "/" });
+    res.clearCookie(SESSION_COOKIE, { path: this.config.BASE_PATH || "/" });
   }
 
   /**
@@ -446,7 +446,7 @@ export class AuthController implements OnModuleInit {
       await tx.trustedBrowser.deleteMany({ where: { userId } }); // trusted browsers ask for the code again (ADR-014)
       await this.audit.append({ actorId: userId, action: "auth.password_change", outcome: "success", ip: req.ip, detail: { only: "account password" } }, tx);
     });
-    res.clearCookie(SESSION_COOKIE, { path: "/" });
+    res.clearCookie(SESSION_COOKIE, { path: this.config.BASE_PATH || "/" });
   }
 
   /**
@@ -552,6 +552,6 @@ export class AuthController implements OnModuleInit {
   async logout(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response): Promise<void> {
     await this.sessions.revoke(req.session.id, "signed_out");
     await this.audit.append({ actorId: req.session.userId, action: "auth.logout", outcome: "success", ip: req.ip });
-    res.clearCookie(SESSION_COOKIE, { path: "/" });
+    res.clearCookie(SESSION_COOKIE, { path: this.config.BASE_PATH || "/" });
   }
 }

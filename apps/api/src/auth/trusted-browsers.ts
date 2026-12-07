@@ -51,7 +51,7 @@ export class TrustedBrowsers {
     const old = readCookie(req.headers.cookie, TRUST_COOKIE);
     if (old) await this.prisma.trustedBrowser.deleteMany({ where: { tokenHash: hash(old), userId } });
     await this.prisma.trustedBrowser.create({ data: { userId, tokenHash: hash(token), userAgent: req.headers["user-agent"]?.slice(0, 300) ?? null, ip: req.ip ?? null, expiresAt } });
-    res.cookie(TRUST_COOKIE, token, { httpOnly: true, secure: this.config.NODE_ENV === "production", sameSite: "lax", path: "/api", maxAge: days * DAY_MS });
+    res.cookie(TRUST_COOKIE, token, { httpOnly: true, secure: this.config.NODE_ENV === "production", sameSite: "lax", path: `${this.config.BASE_PATH}/api`, maxAge: days * DAY_MS });
     return { until: expiresAt.toISOString() };
   }
 

@@ -1,8 +1,17 @@
 /** @type {import('next').NextConfig} */
 const API_ORIGIN = process.env.API_ORIGIN ?? "http://localhost:4000";
 
+// The sub-path the app is served under (BASE_PATH, e.g. /keepass), "" at the root. Read at build time: the image is
+// built for one base path. Written with or without slashes, like the API's BASE_PATH, which must match.
+const BASE_PATH = (process.env.BASE_PATH ?? "").trim().replace(/^\/+|\/+$/g, "");
+if (!/^([A-Za-z0-9._~-]+(\/[A-Za-z0-9._~-]+)*)?$/.test(BASE_PATH)) throw new Error("BASE_PATH: letters, digits, . _ ~ - and / only");
+const basePath = BASE_PATH ? `/${BASE_PATH}` : "";
+
 export default {
   reactStrictMode: true,
+  // Next puts it in front of pages, links, the router, its assets and the /api rewrite; src/lib/base-path.ts does the rest.
+  basePath,
+  env: { NEXT_PUBLIC_BASE_PATH: basePath },
   poweredByHeader: false,
   transpilePackages: ["@pm/crypto", "@pm/validation"],
   // The browser tests keep every page compiled for the whole run. The dev server otherwise drops a page unused for a

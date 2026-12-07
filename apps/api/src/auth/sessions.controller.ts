@@ -1,8 +1,9 @@
-import { Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, Post, Put, Req, Res, UseGuards } from "@nestjs/common";
+import { Body, Controller, Delete, ForbiddenException, Get, HttpCode, Inject, NotFoundException, Param, Post, Put, Req, Res, UseGuards } from "@nestjs/common";
 import { idSchema, securityPolicySchema, type SecurityPolicyRequest } from "@pm/validation";
 import type { Response } from "express";
 import { AccessService, STEP_UP_WINDOW_SECONDS } from "../access/access.service";
 import { AuditService } from "../audit/audit.service";
+import { APP_CONFIG, type AppConfig } from "../common/config";
 import { ZodPipe } from "../common/errors";
 import { PrismaService } from "../common/prisma.service";
 import { AuthedRequest, SessionGuard } from "./guards";
@@ -23,6 +24,7 @@ export class SessionsController {
     private readonly access: AccessService,
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   @Get("auth/sessions")
@@ -56,7 +58,7 @@ export class SessionsController {
       await this.audit.append({ actorId: req.session.userId, action: "session.revoke", resource: `session:${id}`, outcome: "success", ip: req.ip, detail: { current: id === req.session.id } }, tx);
     });
     const current = id === req.session.id;
-    if (current) res.clearCookie(SESSION_COOKIE, { path: "/" });
+    if (current) res.clearCookie(SESSION_COOKIE, { path: this.config.BASE_PATH || "/" });
     return { revoked: 1, current };
   }
 

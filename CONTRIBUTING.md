@@ -8,7 +8,7 @@ Thanks for helping. This is a security product, so changes are held to a higher 
 corepack enable   # puts pnpm on PATH; Turborepo needs it (without it, `pnpm test` at the root fails with "Unable to find package manager binary")
 pnpm install
 cd deploy && cp .env.example .env   # fill in the passwords, then:
-docker compose -f docker-compose.db.yml -f docker-compose.db.dev.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis
 cd ../apps/api && cp .env.example .env && pnpm prisma:generate && pnpm exec prisma migrate deploy
 ```
 

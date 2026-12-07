@@ -1,12 +1,35 @@
+# Dependencies
 node_modules/
+
+# Build output and caches
 dist/
 .next/
+out/
 .turbo/
+*.tsbuildinfo
+
+# Tests
 coverage/
+**/test-results/
+**/playwright-report/
+**/blob-report/
+
+# Secrets (only the examples are committed)
 .env
 .env.*
 !.env.example
+
+# Logs and screenshots
 *.log
 *.png
-**/test-results/
-*.tsbuildinfo
+
+# Local working folders: security scan reports, references
+CLAUDE-SECURITY-*/
+.claude-security-run/
+References/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,6 +1,7 @@
 "use client";
 
 import { DEFAULT_BRANDING, DENSITY_KEY, FONT_KEY, THEME_KEY, type Branding, type ThemeChoice } from "./branding-shared";
+import { withBase } from "./base-path";
 export { DEFAULT_BRANDING, DENSITY_KEY, FONT_KEY, THEME_BOOT_SCRIPT, THEME_KEY, logoSrc, type Branding, type ThemeChoice } from "./branding-shared";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
@@ -83,7 +84,7 @@ export function BrandingProvider({ initial, children }: { initial: Branding; chi
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch("/api/v1/settings/public", { credentials: "same-origin", cache: "no-store" });
+      const res = await fetch(withBase("/api/v1/settings/public"), { credentials: "same-origin", cache: "no-store" });
       if (!res.ok) return;
       const next = (await res.json()) as Branding;
       setBranding(next);

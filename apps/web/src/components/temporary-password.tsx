@@ -11,6 +11,7 @@ import { PasswordChecklist } from "./password-rules";
 import { Button, ErrorText, Notice, inputClass } from "./ui";
 import { formatWith, timeZoneInfo } from "@/lib/format";
 import { currentBranding } from "@/lib/branding";
+import { withBase } from "@/lib/base-path";
 
 /** How the administrator picks a temporary password: one made here, or one they type. */
 export interface TemporaryChoice {
@@ -128,7 +129,7 @@ const csvCell = (v: string) => `"${v.replace(/"/g, '""')}"`;
  * password out, so the two can travel by different channels.
  */
 export function SignInDetails({ issued, onDone }: { issued: IssuedPassword; onDone: () => void }) {
-  const url = `${location.origin}/login`;
+  const url = `${location.origin}${withBase("/login")}`;
   const [shown, setShown] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const copy = async (what: string, text: string) => {

@@ -45,7 +45,7 @@ export function provider(kind: DriveKind, tenant = "common"): Provider {
 }
 
 /** Where the provider sends the browser back: through the web port, like every other API call. */
-export const redirectUri = (webOrigin: string): string => `${webOrigin.replace(/\/+$/, "")}/api/v1/backups/oauth/callback`;
+export const redirectUri = (appUrl: string): string => `${appUrl.replace(/\/+$/, "")}/api/v1/backups/oauth/callback`;
 
 const challenge = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
 

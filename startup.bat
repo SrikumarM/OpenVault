@@ -24,13 +24,12 @@ if not defined PM_WEB_PORT set "PM_WEB_PORT=3000"
 if /i "%~1"=="stop" goto stop
 
 echo [1/5] Starting PostgreSQL (port %PM_DB_PORT%) and Redis (port %PM_REDIS_PORT%) in Docker...
-docker network inspect pm-net >nul 2>&1 || docker network create pm-net >nul
 if not exist "deploy\.env" (
   echo ERROR: deploy\.env is missing. Copy deploy\.env.example to deploy\.env and fill in the passwords.
   exit /b 1
 )
 pushd deploy
-docker compose -f docker-compose.db.yml -f docker-compose.db.dev.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis
 if errorlevel 1 ( popd & echo ERROR: Docker failed. Is Docker Desktop running, and are ports %PM_DB_PORT% and %PM_REDIS_PORT% free? & exit /b 1 )
 popd
 

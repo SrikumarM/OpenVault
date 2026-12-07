@@ -1,4 +1,5 @@
 import type { PublicSettings } from "@pm/validation";
+import { withBase } from "./base-path";
 
 /**
  * Branding helpers usable on the server (the root layout's first paint) and in the browser. The React parts are in
@@ -38,5 +39,5 @@ export const THEME_BOOT_SCRIPT = `try{var d=document.documentElement,s=localStor
 /** The picture to show for the logo (same site, so the page's strict image policy allows it), or null for the mark. */
 export function logoSrc(b: Pick<Branding, "logo" | "hasLogo">, version = ""): string | null {
   if (!b.logo || b.logo.startsWith("lucide:")) return null;
-  return `/api/v1/branding/logo${version ? `?v=${encodeURIComponent(version)}` : ""}`;
+  return withBase(`/api/v1/branding/logo${version ? `?v=${encodeURIComponent(version)}` : ""}`);
 }
