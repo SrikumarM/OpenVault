@@ -90,6 +90,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "backup.offline.download": "Downloaded an offline backup",
   "backup.key.create": "Added a backup encryption key",
   "backup.key.retire": "Retired a backup encryption key",
+  "backup.key.delete": "Deleted a backup encryption key",
   "backup.job.create": "Created a backup job",
   "backup.job.update": "Changed a backup job",
   "backup.job.pause": "Paused a backup job",

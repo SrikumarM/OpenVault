@@ -239,6 +239,14 @@ describe("database backups", () => {
     const key = (await as(owner).write("post", "/backups/keys").send({ name: "Ops", recipient: generateIdentity().recipient }).expect(201)).body;
     await as(owner).write("post", `/backups/keys/${key.id}/retire`).expect(204);
     expect((await as(owner).write("post", "/backups/jobs").send({ ...base, encrypt: true, keyIds: [key.id] }).expect(400)).body.error.message).toMatch(/active encryption keys/);
+    // a key a job encrypts to cannot be deleted; an unused one can
+    const used = (await as(owner).write("post", "/backups/keys").send({ name: "Used", recipient: generateIdentity().recipient }).expect(201)).body;
+    const usedJob = (await as(owner).write("post", "/backups/jobs").send({ ...base, fileName: "used-key", encrypt: true, keyIds: [used.id] }).expect(201)).body;
+    expect(code(await as(owner).write("delete", `/backups/keys/${used.id}`).expect(409))).toBe("IN_USE");
+    await as(owner).write("delete", `/backups/jobs/${usedJob.id}`).expect(204);
+    await as(owner).write("delete", `/backups/keys/${used.id}`).expect(204);
+    await as(owner).write("delete", `/backups/keys/${key.id}`).expect(204);
+    await as(owner).write("delete", `/backups/keys/${key.id}`).expect(404);
 
     const job = (await as(owner).write("post", "/backups/jobs").send(base).expect(201)).body;
     expect(job).toMatchObject({ enabled: true, destinationName: expect.any(String) });

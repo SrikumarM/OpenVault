@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarClock, Cloud, DatabaseBackup, Download, HardDriveDownload, History, KeyRound, LogIn, Lock, Pause, Pencil, Play, Plus, ShieldCheck, Sparkles, Trash2, Upload } from "lucide-react";
+import { Archive, CalendarClock, Cloud, DatabaseBackup, Download, HardDriveDownload, History, KeyRound, LogIn, Lock, Pause, Pencil, Play, Plus, ShieldCheck, Sparkles, Trash2, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AppShell } from "@/components/app-shell";
@@ -492,23 +492,35 @@ export default function Backups() {
                       <td className="px-5 py-3 text-right">
                         <MenuButton
                           label={`Actions for ${k.name}`}
-                          items={
-                            canManage && !k.retiredAt
-                              ? [
-                                  {
-                                    label: "Retire",
-                                    icon: Trash2,
-                                    danger: true,
-                                    onSelect: () =>
-                                      void change(() => api("POST", `/backups/keys/${k.id}/retire`), `Retired "${k.name}".`, {
-                                        title: `Retire the key "${k.name}"?`,
-                                        message: k.usedBy ? `${k.usedBy === 1 ? "1 job encrypts" : `${k.usedBy} jobs encrypt`} to it. A job whose keys are all retired fails until you choose another key.` : "New backups stop using it.",
-                                        confirmLabel: "Retire key",
-                                      }),
-                                  },
-                                ]
-                              : []
-                          }
+                            items={
+                              canManage
+                                ? ([
+                                    !k.retiredAt && {
+                                      label: "Retire",
+                                      icon: Archive,
+                                      danger: true,
+                                      onSelect: () =>
+                                        void change(() => api("POST", `/backups/keys/${k.id}/retire`), `Retired "${k.name}".`, {
+                                          title: `Retire the key "${k.name}"?`,
+                                          message: k.usedBy ? `${k.usedBy === 1 ? "1 job encrypts" : `${k.usedBy} jobs encrypt`} to it. A job whose keys are all retired fails until you choose another key.` : "New backups stop using it.",
+                                          confirmLabel: "Retire key",
+                                        }),
+                                    },
+                                    // a key a job encrypts to is changed or retired there first
+                                    !k.usedBy && {
+                                      label: "Delete",
+                                      icon: Trash2,
+                                      danger: true,
+                                      onSelect: () =>
+                                        void change(() => api("DELETE", `/backups/keys/${k.id}`), `Deleted "${k.name}".`, {
+                                          title: `Delete the key "${k.name}"?`,
+                                          message: `It leaves this list. Backups already made with it still need its private key; the history keeps its fingerprint (${k.fingerprint}) so you can tell which key opens which file.`,
+                                          confirmLabel: "Delete key",
+                                        }),
+                                    },
+                                  ].filter(Boolean) as MenuEntry[])
+                                : []
+                            }
                         />
                       </td>
                     </tr>

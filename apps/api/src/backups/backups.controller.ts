@@ -359,6 +359,26 @@ export class BackupsController {
     await this.log(req, "backup.key.retire", `backup-key:${id}`, { name: k.name, fingerprint: k.fingerprint });
   }
 
+  /**
+   * Refused while a job encrypts to it. History rows keep the fingerprints of the keys each file was made for, so
+   * files already made with it can still be matched to its private key.
+   */
+  @Delete("keys/:id")
+  @HttpCode(204)
+  async deleteKey(@Param("id", new ZodPipe(idSchema)) id: string, @Req() req: AuthedRequest): Promise<void> {
+    await this.manage(req);
+    const k = await this.prisma.backupKey.findUnique({ where: { id } });
+    if (!k) throw notFound();
+    await this.prisma.$transaction(async (tx) => {
+      const jobs = await tx.backupJob.findMany({ where: { keyIds: { has: id } }, select: { id: true, encrypt: true, keyIds: true } });
+      if (jobs.some((j) => j.encrypt)) throw new ConflictException({ code: "IN_USE", message: "A backup job encrypts to this key. Change or delete the job first." });
+      // a job with encryption off may still remember the key from before: forget it there too
+      for (const j of jobs) await tx.backupJob.update({ where: { id: j.id }, data: { keyIds: j.keyIds.filter((x) => x !== id) } });
+      await tx.backupKey.delete({ where: { id } });
+    });
+    await this.log(req, "backup.key.delete", `backup-key:${id}`, { name: k.name, fingerprint: k.fingerprint });
+  }
+
   // ---- Jobs ----
 
   private async checkJob(j: { id?: string; cron: string; timeZone: string; destinationId: string; fileName: string; encrypt: boolean; keyIds: string[] }): Promise<void> {

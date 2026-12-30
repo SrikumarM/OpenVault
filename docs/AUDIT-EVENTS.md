@@ -75,7 +75,7 @@ passwords or item contents.
 | `backup.destination.create` / `.update` / `.delete` / `.test` | backup destination added, changed, deleted or tested (credentials never logged) | `name`, `kind`, `bucket`; `secretsChanged`; `ok`, `error` |
 | `backup.offline.create` / `.download` | someone made an offline backup, or downloaded it to their computer | `encrypted`, `keyFingerprints`; `fileName`, `size`, `sha256` |
 | `backup.destination.connect` | someone came back from signing in to Google Drive or OneDrive; `failure` when access was refused or the test failed (tokens never logged) | `name`, `kind`, `error` |
-| `backup.key.create` / `backup.key.retire` | age public key added or retired | `name`, `fingerprint` |
+| `backup.key.create` / `backup.key.retire` / `backup.key.delete` | age public key added, retired or deleted | `name`, `fingerprint` |
 | `backup.job.create` / `.update` / `.pause` / `.resume` / `.delete` / `.run` | backup job changed, or started with Run now | `name`, `cron`, `timeZone`, `changed` |
 | `backup.run.success` / `backup.run.failure` | a backup finished or failed (scheduled runs have no actor) | `jobId`, `trigger`, `fileName`, `size`, `encrypted`; `error` |
 | `backup.retention.create` / `.update` / `.pause` / `.resume` / `.delete` / `.run` | retention policy changed or applied | `deleted`, `kept`, `missing`, `errors`, `skipped` on run |
